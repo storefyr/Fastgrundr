@@ -32,3 +32,6 @@ target_link_libraries(dual_path_smoke PRIVATE PkgConfig::SDL2)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(dual_path_smoke PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+# Installation (bruges af RPM-spec'ens %install: DESTDIR + --prefix /usr)
+install(TARGETS dual_path_smoke RUNTIME DESTINATION bin)

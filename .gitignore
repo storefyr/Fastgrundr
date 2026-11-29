@@ -1,0 +1,6 @@
+# Build-artefakter
+build/
+rpmbuild/
+logs/
+rapport.txt
+skyggelund-smoke-*.tar.gz
