@@ -38,6 +38,13 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 set(ENV{PKG_CONFIG_SYSROOT_DIR} "${CROSS_SYSROOT}")
 set(ENV{PKG_CONFIG_LIBDIR} "${CROSS_SYSROOT}/usr/lib/aarch64-linux-gnu/pkgconfig:${CROSS_SYSROOT}/usr/share/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig")
 
+# Debian/Ubuntu placerer arkitekturspecifikke SDL2-headers i
+# <sysroot>/usr/include/aarch64-linux-gnu/SDL2 (SDL_config.h inkluderer
+# SDL2/_real_SDL_config.h) — det ligger uden for cross-gcc's egne søgestier,
+# så tilføj det eksplicit.
+set(CMAKE_C_FLAGS "-I${CROSS_SYSROOT}/usr/include/aarch64-linux-gnu")
+set(CMAKE_CXX_FLAGS "-I${CROSS_SYSROOT}/usr/include/aarch64-linux-gnu")
+
 # libSDL2.so har DT_NEEDED på X11/Wayland/Pulse m.fl., som først findes på
 # mål-enheden (Jolla). Tillad derfor ubesatte symboler i libSDL2.so ved link.
 set(CMAKE_EXE_LINKER_FLAGS "-Wl,--allow-shlib-undefined")
