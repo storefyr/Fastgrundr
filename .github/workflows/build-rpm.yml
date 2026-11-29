@@ -3,9 +3,9 @@
 #  livscyklus (hver push/PR til main bygger og validerer pakken; push til
 #  main publicerer desuden RPM'en på GitHub-releasen "latest").
 #
-#  Bemærk: kører på en almindelig ubuntu-runner med Debians/Ubuntas
-#  cross-værktøjskæde — ingen Sailfish SDK nødvendig (se
-#  cmake/aarch64-cross.toolchain.cmake).
+#  Kører på en almindelig ubuntu-runner. arm64 SDL2 installeres IKKE via
+#  multiarch (det fejler på runneren); i stedet hentes de to arm64-.deb'er
+#  og udpakkes til /opt/arm64-sysroot, som toolchain-filen peger på.
 # ============================================================================
 name: Build aarch64 RPM
 
@@ -25,29 +25,36 @@ jobs:
       - name: Hent depotet
         uses: actions/checkout@v4
 
-      - name: Hent amd64-pakkeindekser (før arm64 tilføjes)
-        run: sudo apt-get update
+      - name: Installer amd64 byggeværktøjer (cross-gcc, rpm, cmake m.fl.)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            rpm rpm2cpio cpio pkgconf cmake make git file binutils
 
-      - name: Tilføj arm64-arkitektur via ports.ubuntu.com (uden at røre amd64-kilderne)
+      - name: Hent arm64 SDL2 som .deb'er og udpak til /opt/arm64-sysroot
         run: |
           sudo dpkg --add-architecture arm64
           CODENAME="$(. /etc/os-release && echo "$VERSION_CODENAME")"
-          # libsdl2 ligger i "universe", så både main og universe skal med
+          # libsdl2 ligger i "universe" — main+universe skal med; arkitektur
+          # begrænses til arm64 så azure-kilderne (kun amd64) ikke 404'er.
           echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports $CODENAME main universe" \
             | sudo tee /etc/apt/sources.list.d/arm64-ports.list
-          # Hent KUN arm64-indekset — standardkilderne (archive/security.ubuntu.com)
-          # bærer ikke arm64 og ville fejle med 404 hvis de blev opdateret nu.
+          # Hent KUN arm64-indekset isoleret (List-Cleanup=0 bevarer amd64-indekserne)
           sudo apt-get update \
             -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/arm64-ports.list \
             -o Dir::Etc::sourceparts=- \
             -o APT::Get::List-Cleanup=0
-
-      - name: Installer aarch64 cross-værktøjskæde + arm64 SDL2 + rpm-værktøjer
-        run: |
-          sudo apt-get install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-            rpm rpm2cpio cpio pkgconf cmake make git file binutils \
-            libsdl2-dev:arm64
+          mkdir -p /tmp/arm64-debs && cd /tmp/arm64-debs
+          # apt-get download løser ingen afhængigheder — det er netop pointen:
+          # vi skal ikke installere libc6:arm64 osv., kun bruge SDL2-headerne
+          # og libSDL2.so til cross-linking.
+          apt-get download libsdl2-2.0-0:arm64 libsdl2-dev:arm64
+          sudo mkdir -p /opt/arm64-sysroot
+          for d in /tmp/arm64-debs/*.deb; do sudo dpkg -x "$d" /opt/arm64-sysroot; done
+          ls /opt/arm64-sysroot/usr/include/SDL2/SDL.h
+          ls /opt/arm64-sysroot/usr/lib/aarch64-linux-gnu/libSDL2.so
+          ls /opt/arm64-sysroot/usr/lib/aarch64-linux-gnu/pkgconfig/sdl2.pc
 
       - name: Byg aarch64-RPM (version fra rpm/skyggelund-smoke.spec)
         run: |
