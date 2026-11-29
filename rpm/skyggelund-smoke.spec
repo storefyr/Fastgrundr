@@ -8,7 +8,7 @@
 %define debug_package %{nil}
 
 Name:           skyggelund-smoke
-Version:        0.3.0
+Version:        0.4.0
 Release:        1
 Summary:        Dual-Path røgtest for Skyggelund Saga på Fastgrundr
 License:        GPL-3.0-or-later
