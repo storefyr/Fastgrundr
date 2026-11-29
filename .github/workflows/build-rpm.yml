@@ -88,9 +88,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # Bemærk: filer gives positionelt (ikke --files, som ikke findes på
+          # ældre gh-versioner på runnerne).
           gh release create latest \
               --title "skyggelund-smoke — seneste build" \
               --notes "Automatisk bygget fra commit ${GITHUB_SHA} — aarch64-RPM til Jolla Phone 2026" \
-              --files build/*.aarch64.rpm \
+              build/*.aarch64.rpm \
               --repo "$GITHUB_REPOSITORY" \
             || gh release upload latest build/*.aarch64.rpm --clobber --repo "$GITHUB_REPOSITORY"
