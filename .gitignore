@@ -1,5 +1,6 @@
-# Build-artefakter
-build/
+# Build-artefakter (men ikke færdige RPM'er — dem committes bevidst til build/)
+build/*
+!build/*.rpm
 rpmbuild/
 logs/
 rapport.txt
