@@ -25,13 +25,24 @@ jobs:
       - name: Hent depotet
         uses: actions/checkout@v4
 
-      - name: Installer aarch64 cross-værktøjskæde + arm64 SDL2 + rpm-værktøjer
+      - name: Hent amd64-pakkeindekser (før arm64 tilføjes)
+        run: sudo apt-get update
+
+      - name: Tilføj arm64-arkitektur via ports.ubuntu.com (uden at røre amd64-kilderne)
         run: |
           sudo dpkg --add-architecture arm64
           CODENAME="$(. /etc/os-release && echo "$VERSION_CODENAME")"
           echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports $CODENAME main" \
             | sudo tee /etc/apt/sources.list.d/arm64-ports.list
-          sudo apt-get update
+          # Hent KUN arm64-indekset — standardkilderne (archive/security.ubuntu.com)
+          # bærer ikke arm64 og ville fejle med 404 hvis de blev opdateret nu.
+          sudo apt-get update \
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/arm64-ports.list \
+            -o Dir::Etc::sourceparts=- \
+            -o APT::Get::List-Cleanup=0
+
+      - name: Installer aarch64 cross-værktøjskæde + arm64 SDL2 + rpm-værktøjer
+        run: |
           sudo apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
             rpm rpm2cpio cpio pkgconf cmake make git file binutils \
