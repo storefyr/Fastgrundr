@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Skyggelund Smoke
+GenericName=Dual-Path røgtest
+Comment=Kører Dual-Path røgtesten for Skyggelund Saga på Fastgrundr (software-rendering, ingen GPU nødvendig)
+Exec=/usr/bin/dual_path_smoke
+Icon=skyggelund-smoke
+Terminal=false
+Categories=Game;Development;
+StartupNotify=false

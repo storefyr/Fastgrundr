@@ -8,7 +8,7 @@
 %define debug_package %{nil}
 
 Name:           skyggelund-smoke
-Version:        0.1.0
+Version:        0.2.0
 Release:        1
 Summary:        Dual-Path røgtest for Skyggelund Saga på Fastgrundr
 License:        GPL-3.0-or-later
@@ -39,7 +39,15 @@ cmake --build build --parallel
 
 %install
 DESTDIR=%{buildroot} cmake --install build --prefix /usr
+# Launcher-indgang (Jolla-launcheren) + ikon, så røgtesten kan startes uden
+# terminal eller manuel navigation i mapper.
+install -D -m 0644 packaging/skyggelund-smoke.desktop \
+    %{buildroot}%{_datadir}/applications/skyggelund-smoke.desktop
+install -D -m 0644 packaging/skyggelund-smoke.svg \
+    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/skyggelund-smoke.svg
 
 %files
 %license LICENSE
 %{_bindir}/dual_path_smoke
+%{_datadir}/applications/skyggelund-smoke.desktop
+%{_datadir}/icons/hicolor/scalable/apps/skyggelund-smoke.svg

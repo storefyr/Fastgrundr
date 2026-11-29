@@ -86,6 +86,7 @@ else
 fi
 ssh $SSH_OPTS "$JOLLA_HOST" "rpm -q skyggelund-smoke" >/dev/null
 log OK "Verificeret på enheden: rpm -q skyggelund-smoke"
+log INFO "På enheden kan røgtesten nu startes uden terminal/mapper: app'en 'Skyggelund Smoke' i launcher'en (eller kommandoen: dual_path_smoke)"
 
 # --- 3. Kør røgtesten på enheden og hent log + exit-kode ------------------------
 log INFO "Kører røgtesten i ${RUN_TIMEOUT}s på enheden ..."
