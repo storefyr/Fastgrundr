@@ -49,7 +49,7 @@ release-RPM og installerer (`devel-su` spørger om kodeord på terminalen, også
 ```sh
 curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh | sh
 # eller en bestemt version, når releasen lige er pushet (venter hver 12. sekund):
-curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh | sh -s -- 0.2.0
+curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh | sh -s -- 0.3.0
 ```
 
 Bagefter ligger app'en **"Skyggelund Smoke"** i app-rækken (eller kør `dual_path_smoke` i terminalen).

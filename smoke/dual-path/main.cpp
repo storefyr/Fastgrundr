@@ -30,8 +30,11 @@
 #include <string>
 
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <unistd.h>
 
 namespace {
@@ -140,6 +143,70 @@ bool probeHardwareRenderer() {
     return false;
 }
 
+// Loopback-selvhjælpstest: de to roller (Magikerdrengen og Rangerrpigen)
+// synkroniserer over 127.0.0.1 på samme enhed — ingen ekstern server og ingen
+// bred lyttning. Kører i isoleret child, så en fejl aldrig når selve testen.
+bool loopbackSelfTest() {
+    log("INFO", "Loopback-selvhjælpstest: magiker <-> ranger over 127.0.0.1 ...");
+    const pid_t pid = fork();
+    if (pid < 0) {
+        log("WARN", std::string("fork til loopback fejlede: ") + std::strerror(errno));
+        return false;
+    }
+    if (pid == 0) {
+        // ---- child: to roller = to sockets på loopback ----
+        const int srv = socket(AF_INET, SOCK_STREAM, 0);
+        if (srv < 0) _exit(2);
+        int one = 1;
+        setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // kun loopback
+        addr.sin_port = 0;                               // vilkårlig fri port
+        if (bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) _exit(3);
+        if (listen(srv, 1) != 0) _exit(4);
+        socklen_t alen = sizeof(addr);
+        getsockname(srv, reinterpret_cast<sockaddr*>(&addr), &alen);
+        const int cli = socket(AF_INET, SOCK_STREAM, 0);
+        if (cli < 0 || connect(cli, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
+            _exit(5);
+        const int acc = accept(srv, nullptr, nullptr);
+        if (acc < 0) _exit(6);
+
+        const Uint32 t0 = SDL_GetTicks();
+        const char* msg = "skygge-lys:magiker->ranger";
+        if (send(cli, msg, std::strlen(msg), 0) < 0) _exit(7);
+        char buf[128] = {0};
+        if (recv(acc, buf, sizeof(buf) - 1, 0) <= 0) _exit(8);
+        const char* reply = "sti-fundet:ranger->magiker";
+        if (send(acc, reply, std::strlen(reply), 0) < 0) _exit(9);
+        char buf2[128] = {0};
+        const ssize_t n2 = recv(cli, buf2, sizeof(buf2) - 1, 0);
+        const Uint32 ms = SDL_GetTicks() - t0;
+        if (n2 <= 0 || std::string(buf2) != reply) _exit(10);
+        std::fprintf(stderr, "[dual-path][INFO] [loopback] modtaget: %s | svar: %s\n", buf, buf2);
+        close(cli);
+        close(acc);
+        close(srv);
+        std::fprintf(stderr, "[dual-path][INFO] [loopback-sync] OK round-trip=%ums roller=magiker,ranger\n",
+                     static_cast<unsigned>(ms));
+        _exit(0);
+    }
+    // ---- parent ----
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) {
+        log("WARN", "[loopback-sync] FEJL — waitpid fejlede");
+        return false;
+    }
+    if (WIFSIGNALED(status)) {
+        log("WARN", "[loopback-sync] FEJL — child crashede (signal " + std::to_string(WTERMSIG(status)) + ")");
+        return false;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return true;
+    log("WARN", "[loopback-sync] FEJL — child exit " + std::to_string(WEXITSTATUS(status)));
+    return false;
+}
+
 }  // namespace
 
 int main(int /*argc*/, char** /*argv*/) {
@@ -147,6 +214,9 @@ int main(int /*argc*/, char** /*argv*/) {
 
     // a) Sonde først — før parent selv initialiserer SDL
     probeHardwareRenderer();
+
+    // Loopback-selvhjælpstest (to roller på samme enhed)
+    loopbackSelfTest();
 
     // Sikr Wayland når vi kører under en Wayland-session (Jolla Phone 2026).
     // På rene X11/Windows-maskiner vælger SDL ellers deres egen driver.

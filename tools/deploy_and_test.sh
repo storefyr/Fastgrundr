@@ -12,6 +12,7 @@
 #        - SDL-fejl (GPU/EGL)
 #        - SIGSEGV (exit-kode 139 / "Segmentation fault")
 #        - bekræftelse af software-rendering (SDL_Surface / wl_shm)
+#        - loopback-sync mellem de to roller over 127.0.0.1
 #
 # Forudsætninger:
 #   - SSH-nøgleadgang til enheden (ingen password-prompt), eller sæt
@@ -106,6 +107,7 @@ opstart=$(grep -c "Dual-Path røgtest starter" "$RUN_LOG" || true)
 software=$(grep -Ec "software-renderer OK|software-fallback|software-sti" "$RUN_LOG" || true)
 fatal=$(grep -c "FATAL" "$RUN_LOG" || true)
 sigsegv_log=$(grep -ci "segmentation fault" "$RUN_LOG" || true)
+loopback=$(grep -c "loopback-sync\] OK" "$RUN_LOG" || true)
 # Exit-kode 139 = 128+11 = SIGSEGV. 124/143 = timeout/SIGTERM = kørte stabilt indtil timeout.
 sigsegv_kode=0
 if [ "$EXIT_KODE" = "139" ]; then sigsegv_kode=1; fi
@@ -113,7 +115,7 @@ if [ "$EXIT_KODE" = "139" ]; then sigsegv_kode=1; fi
 # SDL/GPU/EGL-relaterede linjer medtages i rapporten som uddrag.
 gpu_linjer=$(grep -Ein "EGL|OpenGL|opengl|GPU|ACCELERATED|render-driver" "$RUN_LOG" || true)
 
-if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv_kode" -eq 0 ] && [ "$sigsegv_log" -eq 0 ]; then
+if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv_kode" -eq 0 ] && [ "$sigsegv_log" -eq 0 ] && [ "$loopback" -gt 0 ]; then
     resultat="PASS"
 else
     resultat="FAIL"
@@ -132,10 +134,12 @@ fi
     if [ "$software" -gt 0 ]; then s2="OK"; else s2="FEJL"; fi
     if [ "$fatal" -eq 0 ]; then s3="ingen FATAL"; else s3="FATAL fundet ($fatal)"; fi
     if [ "$sigsegv_kode" -eq 0 ] && [ "$sigsegv_log" -eq 0 ]; then s4="nej"; else s4="JA — crash!"; fi
+    if [ "$loopback" -gt 0 ]; then s5="OK"; else s5="FEJL"; fi
     echo "[1] Succesfuld opstart ............. $s1"
     echo "[2] Software-rendering bekræftet ... $s2   (SDL_Surface / wl_shm)"
     echo "[3] SDL/GPU/EGL-fejl ............... $s3"
     echo "[4] SIGSEGV ........................ $s4"
+    echo "[5] Loopback-sync (2 roller, 127.0.0.1) $s5"
     echo
     echo "--- SDL/GPU/EGL-linjer fra loggen (ACCELERATED NULL er forventet på en enhed uden GPU) ---"
     if [ -n "$gpu_linjer" ]; then

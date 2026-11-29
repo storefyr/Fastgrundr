@@ -4,6 +4,8 @@
 #
 # Henter seneste release-RPM, installerer den, kører røgtesten RUN_SECS
 # sekunder, analyserer loggen og udskriver en kopier-venlig PASS/FAIL-rapport.
+# Rapport-punkter: opstart, software-rendering (wl_shm), SDL/GPU/EGL-fejl,
+# SIGSEGV og loopback-sync (to roller over 127.0.0.1 på samme enhed).
 #
 # ÉN kommandolinje i telefonens terminal (pipe-formen virker, fordi scriptet
 # re-exec'er sig selv med stdin fra /dev/tty, så devel-su stadig kan spørge
@@ -157,9 +159,10 @@ opstart=$(grep -c "Dual-Path røgtest starter" "$RUN_LOG" 2>/dev/null || true)
 software=$(grep -Ec "software-renderer OK|software-fallback|software-sti" "$RUN_LOG" 2>/dev/null || true)
 fatal=$(grep -c "FATAL" "$RUN_LOG" 2>/dev/null || true)
 sigsegv=$(grep -ci "segmentation fault" "$RUN_LOG" 2>/dev/null || true)
+loopback=$(grep -c "loopback-sync\] OK" "$RUN_LOG" 2>/dev/null || true)
 gpu_linjer=$(grep -Ein "EGL|OpenGL|opengl|GPU|ACCELERATED|render-driver" "$RUN_LOG" 2>/dev/null || true)
 
-if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ]; then
+if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ] && [ "$loopback" -gt 0 ]; then
     resultat="PASS"
 else
     resultat="FAIL"
@@ -169,6 +172,7 @@ if [ "$opstart" -gt 0 ]; then s1="OK"; else s1="FEJL"; fi
 if [ "$software" -gt 0 ]; then s2="OK"; else s2="FEJL"; fi
 if [ "$fatal" -eq 0 ]; then s3="ingen FATAL"; else s3="FATAL fundet ($fatal)"; fi
 if [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ]; then s4="nej (exit=$EXIT_KODE)"; else s4="JA — crash! (exit=$EXIT_KODE)"; fi
+if [ "$loopback" -gt 0 ]; then s5="OK"; else s5="FEJL"; fi
 
 {
     echo "=============================================================="
@@ -183,6 +187,7 @@ if [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ]; then s4="nej (exit=$EXIT_K
     echo "[2] Software-rendering bekræftet ... $s2   (SDL_Surface / wl_shm)"
     echo "[3] SDL/GPU/EGL-fejl ............... $s3"
     echo "[4] SIGSEGV ........................ $s4"
+    echo "[5] Loopback-sync (2 roller, 127.0.0.1) $s5"
     echo
     echo "--- SDL/GPU/EGL-linjer fra loggen (ACCELERATED NULL er forventet uden GPU) ---"
     if [ -n "$gpu_linjer" ]; then
