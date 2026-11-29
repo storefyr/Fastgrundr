@@ -46,12 +46,8 @@ constexpr int kCharSize = 64;
 
 // Dyb, jordbrun — fundamentet i Skyggelund
 constexpr std::uint8_t kEarthBrownR = 50, kEarthBrownG = 32, kEarthBrownB = 22;
-// Blød, lysende grøn — Magikerdrengen
-constexpr std::uint8_t kMagikerR = 140, kMagikerG = 220, kMagikerB = 140;
-// Varm rav — Rangerrpigen
-constexpr std::uint8_t kRangerR = 232, kRangerG = 196, kRangerB = 106;
-// Mørk kant — "gode skygger" der beskytter Skyggelund mod omverdenen
-constexpr std::uint8_t kShadowR = 20, kShadowG = 12, kShadowB = 8;
+// Blød, lysende grøn — prototype-karakteren
+constexpr std::uint8_t kCharR = 140, kCharG = 220, kCharB = 140;
 
 void log(const char* level, const std::string& msg) {
     std::fprintf(stderr, "[dual-path][%s] %s\n", level, msg.c_str());
@@ -254,16 +250,8 @@ int main(int /*argc*/, char** /*argv*/) {
         return 1;
     }
 
-    // To spillere på SAMME skærm: Magikerdrengen (venstre halvdel) og
-    // Rangerrpigen (højre halvdel) — så samarbejdet kan testes på én enhed.
-    SDL_Rect magikerRect{kWindowWidth / 4 - kCharSize / 2,
-                         kWindowHeight / 2 - kCharSize / 2, kCharSize, kCharSize};
-    SDL_Rect rangerRect{3 * kWindowWidth / 4 - kCharSize / 2,
-                        kWindowHeight / 2 - kCharSize / 2, kCharSize, kCharSize};
-    log("INFO",
-        "[twoplayer] OK samme-skærm tilstand: magiker=venstre halvdel, ranger=højre halvdel");
-
-    SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_BLEND);
+    SDL_Rect charRect{kWindowWidth / 2 - kCharSize / 2,
+                      kWindowHeight / 2 - kCharSize / 2, kCharSize, kCharSize};
 
     // Stabilt 60 FPS game-loop
     const std::uint64_t perfFreq = SDL_GetPerformanceFrequency();
@@ -284,10 +272,8 @@ int main(int /*argc*/, char** /*argv*/) {
                     // Berøringskoordinater er normaliserede [0..1]
                     const int px = static_cast<int>(event.tfinger.x * surface->w);
                     const int py = static_cast<int>(event.tfinger.y * surface->h);
-                    // Venstre halvdel styrer magikeren, højre halvdel rangeren
-                    SDL_Rect& active = (px < surface->w / 2) ? magikerRect : rangerRect;
-                    active.x = clampInt(px - active.w / 2, 0, surface->w - active.w);
-                    active.y = clampInt(py - active.h / 2, 0, surface->h - active.h);
+                    charRect.x = clampInt(px - charRect.w / 2, 0, surface->w - charRect.w);
+                    charRect.y = clampInt(py - charRect.h / 2, 0, surface->h - charRect.h);
                     break;
                 }
                 case SDL_MOUSEBUTTONDOWN:
@@ -295,41 +281,26 @@ int main(int /*argc*/, char** /*argv*/) {
                     // Mus-fallback så røgtesten også kan køres på desktop
                     if (event.type == SDL_MOUSEBUTTONDOWN ||
                         (event.motion.state & SDL_BUTTON_LMASK) != 0) {
-                        SDL_Rect& active =
-                            (event.motion.x < surface->w / 2) ? magikerRect : rangerRect;
-                        active.x = clampInt(event.motion.x - active.w / 2, 0, surface->w - active.w);
-                        active.y = clampInt(event.motion.y - active.h / 2, 0, surface->h - active.h);
+                        charRect.x =
+                            clampInt(event.motion.x - charRect.w / 2, 0, surface->w - charRect.w);
+                        charRect.y =
+                            clampInt(event.motion.y - charRect.h / 2, 0, surface->h - charRect.h);
                     }
                     break;
                 case SDL_WINDOWEVENT:
-                    if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+                    if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
                         surface = SDL_GetWindowSurface(window);  // genhent ved resize
-                        SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_BLEND);
-                    }
                     break;
                 default:
                     break;
             }
         }
 
-        // Tegn: dyb jordbrun baggrund, beskyttende skyggeram ("gode skygger")
-        // og de to prototype-karakterer — bløde, flade felter, ingen rystelser
+        // Tegn: dyb jordbrun baggrund + prototype-karakter — bløde, flade felter,
+        // ingen effekter der kan ryste skærmen
         SDL_FillRect(surface, nullptr,
                      SDL_MapRGB(surface->format, kEarthBrownR, kEarthBrownG, kEarthBrownB));
-        const Uint32 shadow = SDL_MapRGBA(surface->format, kShadowR, kShadowG, kShadowB, 90);
-        const int frame = 24;
-        const SDL_Rect top{0, 0, surface->w, frame};
-        const SDL_Rect bottom{0, surface->h - frame, surface->w, frame};
-        const SDL_Rect left{0, 0, frame, surface->h};
-        const SDL_Rect right{surface->w - frame, 0, frame, surface->h};
-        SDL_FillRect(surface, &top, shadow);
-        SDL_FillRect(surface, &bottom, shadow);
-        SDL_FillRect(surface, &left, shadow);
-        SDL_FillRect(surface, &right, shadow);
-        SDL_FillRect(surface, &magikerRect,
-                     SDL_MapRGB(surface->format, kMagikerR, kMagikerG, kMagikerB));
-        SDL_FillRect(surface, &rangerRect,
-                     SDL_MapRGB(surface->format, kRangerR, kRangerG, kRangerB));
+        SDL_FillRect(surface, &charRect, SDL_MapRGB(surface->format, kCharR, kCharG, kCharB));
         SDL_UpdateWindowSurface(window);  // præsentation via wl_shm — ingen GPU
 
         // Begræns til 60 FPS

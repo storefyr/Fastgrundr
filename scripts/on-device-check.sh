@@ -5,7 +5,7 @@
 # Henter seneste release-RPM, installerer den, kører røgtesten RUN_SECS
 # sekunder, analyserer loggen og udskriver en kopier-venlig PASS/FAIL-rapport.
 # Rapport-punkter: opstart, software-rendering (wl_shm), SDL/GPU/EGL-fejl,
-# SIGSEGV, loopback-sync (127.0.0.1) og to-spiller på samme skærm.
+# SIGSEGV og loopback-sync (to roller over 127.0.0.1 på samme enhed).
 #
 # ÉN kommandolinje i telefonens terminal (pipe-formen virker, fordi scriptet
 # re-exec'er sig selv med stdin fra /dev/tty, så devel-su stadig kan spørge
@@ -160,10 +160,9 @@ software=$(grep -Ec "software-renderer OK|software-fallback|software-sti" "$RUN_
 fatal=$(grep -c "FATAL" "$RUN_LOG" 2>/dev/null || true)
 sigsegv=$(grep -ci "segmentation fault" "$RUN_LOG" 2>/dev/null || true)
 loopback=$(grep -c "loopback-sync\] OK" "$RUN_LOG" 2>/dev/null || true)
-twoplayer=$(grep -c "twoplayer\] OK" "$RUN_LOG" 2>/dev/null || true)
 gpu_linjer=$(grep -Ein "EGL|OpenGL|opengl|GPU|ACCELERATED|render-driver" "$RUN_LOG" 2>/dev/null || true)
 
-if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ] && [ "$loopback" -gt 0 ] && [ "$twoplayer" -gt 0 ]; then
+if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ] && [ "$loopback" -gt 0 ]; then
     resultat="PASS"
 else
     resultat="FAIL"
@@ -174,7 +173,6 @@ if [ "$software" -gt 0 ]; then s2="OK"; else s2="FEJL"; fi
 if [ "$fatal" -eq 0 ]; then s3="ingen FATAL"; else s3="FATAL fundet ($fatal)"; fi
 if [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ]; then s4="nej (exit=$EXIT_KODE)"; else s4="JA — crash! (exit=$EXIT_KODE)"; fi
 if [ "$loopback" -gt 0 ]; then s5="OK"; else s5="FEJL"; fi
-if [ "$twoplayer" -gt 0 ]; then s6="OK"; else s6="FEJL"; fi
 
 {
     echo "=============================================================="
@@ -190,7 +188,6 @@ if [ "$twoplayer" -gt 0 ]; then s6="OK"; else s6="FEJL"; fi
     echo "[3] SDL/GPU/EGL-fejl ............... $s3"
     echo "[4] SIGSEGV ........................ $s4"
     echo "[5] Loopback-sync (2 roller, 127.0.0.1) $s5"
-    echo "[6] To-spiller samme skærm ........ $s6   (magiker=venstre, ranger=højre)"
     echo
     echo "--- SDL/GPU/EGL-linjer fra loggen (ACCELERATED NULL er forventet uden GPU) ---"
     if [ -n "$gpu_linjer" ]; then
