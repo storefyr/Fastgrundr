@@ -32,7 +32,8 @@ jobs:
         run: |
           sudo dpkg --add-architecture arm64
           CODENAME="$(. /etc/os-release && echo "$VERSION_CODENAME")"
-          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports $CODENAME main" \
+          # libsdl2 ligger i "universe", så både main og universe skal med
+          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports $CODENAME main universe" \
             | sudo tee /etc/apt/sources.list.d/arm64-ports.list
           # Hent KUN arm64-indekset — standardkilderne (archive/security.ubuntu.com)
           # bærer ikke arm64 og ville fejle med 404 hvis de blev opdateret nu.
