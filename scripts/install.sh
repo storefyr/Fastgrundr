@@ -3,27 +3,25 @@
 # Skyggelund Saga / Fastgrundr — on-device install/opdatering af Dual-Path
 # røgtesten på Jolla Phone 2026.
 #
-# Kopiér og kør DIREKTE i telefonens terminal (ikke via pipe, så devel-su kan
-# spørge om kodeord):
+# ÉN kommandolinje i telefonens terminal (pipe-formen virker, fordi scriptet
+# re-exec'er sig selv med stdin fra /dev/tty, så devel-su stadig kan spørge
+# om kodeord):
+#   curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh | sh
+# Alternativt to trin (samme resultat):
 #   curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh -o /tmp/skyggelund-install.sh && sh /tmp/skyggelund-install.sh
 #
 # Valgfrit argument = ønsket version (f.eks. "0.2.0") eller release-nr (f.eks. "1"):
-#   sh /tmp/skyggelund-install.sh 0.2.0
+#   curl -fsSL .../scripts/install.sh | sh -s -- 0.2.0
 # Hvis den version ikke er på GitHub endnu, venter scriptet og prøver hver 12. sekund.
 # ============================================================================
 set -u
 
 REPO="storefyr/Fastgrundr"
-BRANCH="main"
+BRANCH="${SKYGGELUND_BRANCH:-main}"
 API="https://api.github.com/repos/${REPO}/releases/latest"
 PKG="skyggelund-smoke"
 TMP="${TMPDIR:-/tmp}/${PKG}-latest.aarch64.rpm"
-
-if [ ! -t 0 ]; then
-    echo "Bemærk: stdin er ikke en terminal — devel-su kan ikke spørge om kodeord via pipe." >&2
-    echo "Download og kør i stedet direkte i terminalen:" >&2
-    echo "  curl -fsSL https://raw.githubusercontent.com/${REPO}/${BRANCH}/scripts/install.sh -o /tmp/skyggelund-install.sh && sh /tmp/skyggelund-install.sh" >&2
-fi
+SELF_URL="${SKYGGELUND_SELF_URL:-https://raw.githubusercontent.com/${REPO}/${BRANCH}/scripts/install.sh}"
 
 fetch() {
     url="$1"
@@ -37,6 +35,30 @@ fetch() {
         return 1
     fi
 }
+
+# Bootstrap til én-linjes-kørsel (curl ... | sh): hvis stdin ikke er en terminal,
+# hent scriptet til en fil og kør det igen med stdin fra /dev/tty, så devel-su
+# stadig kan spørge om kodeord på terminalen.
+if [ ! -t 0 ] && [ -z "${SKYGGELUND_REEXEC:-}" ]; then
+    tmp="/tmp/$(basename "$SELF_URL")"
+    ok=0
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$SELF_URL" -o "$tmp" && ok=1
+    fi
+    if [ "$ok" -eq 0 ] && command -v wget >/dev/null 2>&1; then
+        wget -qO "$tmp" "$SELF_URL" && ok=1
+    fi
+    if [ "$ok" -eq 1 ] && [ -s "$tmp" ]; then
+        SKYGGELUND_REEXEC=1
+        if sh -c 'exec < /dev/tty' 2>/dev/null; then
+            exec sh "$tmp" "$@" < /dev/tty
+        else
+            exec sh "$tmp" "$@"
+        fi
+    fi
+    echo "Advarsel: kører uden terminal på stdin — devel-su kan muligvis ikke spørge om kodeord." >&2
+    echo "Tip: brug to-trins-formen:  curl -fsSL $SELF_URL -o $tmp && sh $tmp" >&2
+fi
 
 WANT="${1:-}"
 if [ -n "$WANT" ]; then

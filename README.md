@@ -42,21 +42,24 @@ publicerer også RPM'en på releasen `latest`.
 
 ## Installation på Jolla Phone 2026 (on-device)
 
-Kopiér og kør **direkte i telefonens terminal** (ikke via pipe — `devel-su` skal
-kunne spørge om kodeord). Scriptet henter seneste release-RPM og installerer:
+**Én enkelt kommandolinje** i telefonens terminal — scriptet henter seneste
+release-RPM og installerer (`devel-su` spørger om kodeord på terminalen, også
+ når scriptet pipes ind):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh -o /tmp/skyggelund-install.sh && sh /tmp/skyggelund-install.sh
+curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh | sh
 # eller en bestemt version, når releasen lige er pushet (venter hver 12. sekund):
-sh /tmp/skyggelund-install.sh 0.2.0
+curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh | sh -s -- 0.2.0
 ```
 
 Bagefter ligger app'en **"Skyggelund Smoke"** i app-rækken (eller kør `dual_path_smoke` i terminalen).
 
 ## Røgtest på enheden (on-device)
 
+Også én enkelt kommandolinje:
+
 ```sh
-curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/on-device-check.sh -o /tmp/skyggelund-check.sh && sh /tmp/skyggelund-check.sh
+curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/on-device-check.sh | sh
 ```
 
 Scriptet installerer seneste RPM, kører røgtesten 25 sekunder (SFOS har ingen `timeout`,
