@@ -882,6 +882,25 @@ int sensordChildMain(int fd, const SensordSpec& spec) {
 
     ctx.autoscale = spec.autoscale;
     ctx.props = spec.props;
+    // Autodetektion: tilføj props fra sensorens egen Introspect-XML, der lyder som
+    // data (field/xyz/raw) — så nye sensord-versioner virker uden kodeændring.
+    {
+        size_t p = 0;
+        while ((p = xml.find("property name=\"", p)) != std::string::npos) {
+            const size_t b = p + 15;
+            const size_t e = xml.find('"', b);
+            if (e == std::string::npos) break;
+            const std::string prop = xml.substr(b, e - b);
+            if (containsNoCase(prop, "field") || containsNoCase(prop, "xyz") ||
+                containsNoCase(prop, "raw")) {
+                bool known = false;
+                for (const std::string& k : ctx.props)
+                    if (iequals(k.c_str(), prop.c_str())) { known = true; break; }
+                if (!known) ctx.props.push_back(prop);
+            }
+            p = e + 1;
+        }
+    }
 
     char hdr[320];
     std::snprintf(hdr, sizeof hdr, "# sensord tag=%s service=%s path=%s signal=%s.%s\n",
@@ -1060,10 +1079,11 @@ public:
 
 class SensordMagSource : public SensordSourceBase, public IMagSource {
 public:
-    // Magnetometer leveres RÅ (ingen autokalibrering): prøv raw først, så kalibreret.
+    // Magnetometer leveres RÅ (ingen autokalibrering). På SFOS 5.x hedder data-property
+    // "magneticField" (introspect); rawxyz/xyz er fallback-navne fra andre sensord-versioner.
     static SensordSpec spec() {
         return SensordSpec{"mag", "magnetometer", "magnetometersensor",
-                           {"rawxyz", "xyz", "rawXyz", "calibratedXyz"}, false};
+                           {"magneticField", "rawxyz", "xyz", "rawXyz", "calibratedXyz"}, false};
     }
     std::string name() const override { return "sensord"; }
     std::string detail() const override { return detail_; }
