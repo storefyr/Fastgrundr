@@ -133,10 +133,18 @@ if command -v devel-su >/dev/null 2>&1; then
     case "$rc" in
         0) echo "Installeret/opdateret: $(rpm -q "$PKG")" ;;
         5) echo "Allerede nyeste version — fortsætter." ;;
-        *) echo "Advarsel: pkcon exit $rc — fortsætter med kørsel alligevel." >&2 ;;
+        *) echo "Advarsel: pkcon exit $rc." >&2 ;;
     esac
 else
     echo "Advarsel: devel-su ikke fundet — antager at pakken allerede er installeret." >&2
+fi
+# Strengt tjek: kør KUN videre hvis installeret version matcher den downloadede RPM
+# (ellers ville rapporten vise PASS med en forældet binær).
+INSTALLED=$(rpm -q "$PKG" 2>/dev/null | sed -E "s/^${PKG}-//" || true)
+WANTED_VER=$(printf '%s' "$NAME" | sed -E "s/^${PKG}-//; s/-[0-9]+\\.aarch64\\.rpm\$//")
+if [ "$INSTALLED" != "$WANTED_VER" ]; then
+    echo "FEJL: installeret version ($INSTALLED) matcher ikke downloadet RPM ($WANTED_VER) — afbryder, så rapporten ikke bliver vildledende. Prøv igen (evt. tjek pkcon/devel-su)." >&2
+    exit 1
 fi
 
 echo "[4/7] Kører røgtesten ${RUN_SECS}s (NB: 'timeout' findes ikke på SFOS — baggrund + sleep + kill) ..."
