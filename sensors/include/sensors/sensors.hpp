@@ -212,6 +212,9 @@ struct MagFrame {
 class MagAnalytics {
 public:
     struct Config {
+        double headingOffsetDeg = 0.0;   // aksekonvention-korrektion (0 = rå atan2(y,x));
+                                         // på Jolla Phone 2026 er sensord-akserne drejet
+                                         // 180° ift. skærmen → brug 180 for "top=nord"
         double smoothTauSec = 0.25;      // EMA-tidskonstant for feltstyrke
         double distThreshold = 10.0;     // forstyrrelse-tærskel |mag-smooth| (kilde-enheder)
         double distRefractorySec = 0.25;
@@ -262,7 +265,8 @@ private:
 class SensorFusion {
 public:
     struct Config {
-        double headingTauSec = 0.2;  // udjævning af stabiliseret heading (0 = fra)
+        double headingTauSec = 0.2;      // udjævning af stabiliseret heading (0 = fra)
+        double headingOffsetDeg = 0.0;   // videreføres til MagAnalytics (aksekonvention)
     };
     struct Fused {
         AccelSample accelRaw{};  // rå accel-prøve (g)

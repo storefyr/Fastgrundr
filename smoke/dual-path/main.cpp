@@ -298,7 +298,11 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef SKYGGELUND_HAS_SENSORS
     std::unique_ptr<skyggelund::sensors::IAccelSource> accelSrc;
     std::unique_ptr<skyggelund::sensors::IMagSource> magSrc;
-    skyggelund::sensors::SensorFusion fusion;
+    // På Jolla Phone 2026 (sensord) er aksekonventionen drejet 180° ift. skærmen,
+    // så rå atan2(y,x) peger mod syd når telefonens top peger mod nord — offset 180.
+    skyggelund::sensors::SensorFusion::Config fusionCfg;
+    fusionCfg.headingOffsetDeg = 180.0;
+    skyggelund::sensors::SensorFusion fusion(fusionCfg);
     if (auto a = skyggelund::sensors::makeAutoSource()) {
         if (a->open()) {
             accelSrc = std::move(a);

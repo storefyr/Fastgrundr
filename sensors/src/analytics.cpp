@@ -237,7 +237,10 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
     f.y = s.y;
     f.z = s.z;
     f.mag = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z);
-    f.headingDeg = std::atan2(s.y, s.x) * kRad2Deg;
+    // rå atan2(y, x) + konfigurerbar aksekonvention; normaliseret til [0, 360)
+    double h = std::atan2(s.y, s.x) * kRad2Deg + cfg_.headingOffsetDeg;
+    h = std::fmod(h + 360.0, 360.0);
+    f.headingDeg = h;
     // Tilt-kompenseret heading: hvis tyngdekraftsvektor er givet (fra accel),
     // projiceres magnetfeltet ned i vandret plan før atan2 — stabil uanset vinkel.
     const double gmag = std::sqrt(gx * gx + gy * gy + gz * gz);
@@ -248,7 +251,8 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
         const double cp = std::cos(pitch), sp = std::sin(pitch);
         const double xh = s.x * cp + s.y * sr * sp + s.z * cr * sp;
         const double yh = s.y * cr - s.z * sr;
-        f.headingTiltDeg = std::atan2(yh, xh) * kRad2Deg;
+        double ht = std::atan2(yh, xh) * kRad2Deg + cfg_.headingOffsetDeg;
+        f.headingTiltDeg = std::fmod(ht + 360.0, 360.0);
     } else {
         f.headingTiltDeg = f.headingDeg;
     }
@@ -314,7 +318,11 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
 //  SensorFusion — accel + mag: rå målinger bevares, heading stabiliseres via
 //  tyngdekraft (tilt-kompensation) + cirkulær udjævning (sin/cos, wrap-sikker).
 // ---------------------------------------------------------------------------
-SensorFusion::SensorFusion(Config cfg) : cfg_(cfg) {}
+SensorFusion::SensorFusion(Config cfg) : cfg_(cfg) {
+    MagAnalytics::Config mc;
+    mc.headingOffsetDeg = cfg.headingOffsetDeg;
+    magAn_ = MagAnalytics(mc);
+}
 
 void SensorFusion::reset() {
     accelAn_.reset();

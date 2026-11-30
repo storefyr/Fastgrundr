@@ -367,7 +367,7 @@ bool scenarioMagHeading() {
     for (int i = 100; i < 200; ++i) v.push_back({i / 50.0, 0.0, -50.0, 0.0});  // heading -> -90
     MagFrame f;
     for (const MagSample& s : v) f = an.push(s);
-    const bool ok = approx(f.headingDeg, -90.0, 3.0) && approx(f.mag, 50.0, 0.5);
+    const bool ok = approx(f.headingDeg, 270.0, 3.0) && approx(f.mag, 50.0, 0.5);  // [0,360) nu
     char m[200];
     std::snprintf(m, sizeof m, "scenarie=mag-retning %s heading=%.1f mag=%.2f",
                   ok ? "OK" : "FAIL", f.headingDeg, f.mag);
