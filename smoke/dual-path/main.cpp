@@ -398,8 +398,9 @@ int main(int /*argc*/, char** /*argv*/) {
                 SDL_FillRect(surface, &dot,
                              SDL_MapRGB(surface->format, kRawNeedleR, kRawNeedleG, kRawNeedleB));
             }
-            // Stabiliseret nål (cyan): tilt-kompenseret; fryser sidste gyldige
-            // retning når telefonen står næsten lodret (headingTiltValid=false).
+            // Stabiliseret nål (cyan): tilt-kompenseret og opdateret ved ALLE
+            // orienteringer — nålen bliver hængende i verdensretningen (nord),
+            // også når telefonen drejes rundt eller holdes oprejst.
             drawNeedle(surface, fusion.frame().headingDeg, kCompassR - 34, 7,
                        kStabNeedleR, kStabNeedleG, kStabNeedleB);
             SDL_Rect hub{kCompassCx - 6, kCompassCy - 6, 12, 12};

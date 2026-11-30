@@ -348,29 +348,30 @@ void SensorFusion::pushMag(const MagSample& s) {
     // Tilt-kompensation med aktuel tyngdekrafts-EMA fra accel-analytikken.
     f_.mag = magAn_.push(s, f_.accel.gx, f_.accel.gy, f_.accel.gz);
     haveMag_ = true;
-    // Tilt-kompensation er kun veldefineret når telefonen ikke står næsten lodret
-    // (|pitch| < ~75°); ellers er kompasset i "gimbal lock" og ustabilt — så fryses
-    // sidste gyldige heading i stedet for at opdatere med en ustabil værdi.
-    f_.headingTiltValid = haveAccel_ && std::fabs(f_.pitchDeg) < 75.0;
-    if (haveAccel_) {
+    // Tilt-kompenseret heading opdateres ved ALLE orienteringer (også oprejst
+    // telefon) — den må aldrig fryses, ellers "følger nålen med telefonen" i stedet
+    // for at blive hængende i verdensretningen. Kun hvis tyngdekraften er ~0
+    // (frit fald) er kompensationen ugyldig.
+    const double gmag = std::sqrt(f_.accel.gx * f_.accel.gx + f_.accel.gy * f_.accel.gy +
+                                 f_.accel.gz * f_.accel.gz);
+    f_.headingTiltValid = haveAccel_ && gmag > 1e-6;
+    if (f_.headingTiltValid) {
         f_.headingValid = true;
-        if (f_.headingTiltValid) {
-            const double raw = f_.mag.headingTiltDeg;
-            double dt = s.t - lastMagT_;
-            if (dt < 1e-4) dt = 1e-4;
-            if (dt > 0.5) dt = 0.5;
-            lastMagT_ = s.t;
-            const double rad = raw * kPi / 180.0;
-            if (cfg_.headingTauSec > 0.0) {
-                const double alpha = 1.0 - std::exp(-dt / cfg_.headingTauSec);
-                hSin_ += alpha * (std::sin(rad) - hSin_);
-                hCos_ += alpha * (std::cos(rad) - hCos_);
-            } else {
-                hSin_ = std::sin(rad);
-                hCos_ = std::cos(rad);
-            }
-            f_.headingDeg = std::atan2(hSin_, hCos_) * kRad2Deg;
+        const double raw = f_.mag.headingTiltDeg;
+        double dt = s.t - lastMagT_;
+        if (dt < 1e-4) dt = 1e-4;
+        if (dt > 0.5) dt = 0.5;
+        lastMagT_ = s.t;
+        const double rad = raw * kPi / 180.0;
+        if (cfg_.headingTauSec > 0.0) {
+            const double alpha = 1.0 - std::exp(-dt / cfg_.headingTauSec);
+            hSin_ += alpha * (std::sin(rad) - hSin_);
+            hCos_ += alpha * (std::cos(rad) - hCos_);
+        } else {
+            hSin_ = std::sin(rad);
+            hCos_ = std::cos(rad);
         }
+        f_.headingDeg = std::atan2(hSin_, hCos_) * kRad2Deg;
     }
 }
 
