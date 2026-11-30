@@ -57,13 +57,20 @@ jobs:
             libc6:arm64 libstdc++6:arm64 libgcc-s1:arm64
           sudo mkdir -p /opt/arm64-sysroot
           for d in /tmp/arm64-debs/*.deb; do sudo dpkg -x "$d" /opt/arm64-sysroot; done
-          # qemu-aarch64 slår broderen op under -L sysroot'et — symlinket SKAL
-          # have et relativt target (et absolutt target ville pege på runnerens
-          # eget /lib og fejle).
-          sudo mkdir -p /opt/arm64-sysroot/lib64
+          # qemu-aarch64 slår broderen op under -L sysroot'et efter både
+          # /lib/ld-linux-aarch64.so.1 og /lib64/... — symlinks skal have
+          # RELATIVE targets (et absolut target ville pege på runnerens eget
+          # /lib og fejle), og målet skal findes inde i sysroot'et.
+          sudo mkdir -p /opt/arm64-sysroot/lib /opt/arm64-sysroot/lib64
+          sudo ln -sf ../usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 \
+            /opt/arm64-sysroot/lib/ld-linux-aarch64.so.1
           sudo ln -sf ../usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 \
             /opt/arm64-sysroot/lib64/ld-linux-aarch64.so.1
+          ls -l /opt/arm64-sysroot/lib/ld-linux-aarch64.so.1
           ls -l /opt/arm64-sysroot/lib64/ld-linux-aarch64.so.1
+          test -e /opt/arm64-sysroot/lib/ld-linux-aarch64.so.1
+          test -e /opt/arm64-sysroot/lib64/ld-linux-aarch64.so.1
+          ls /opt/arm64-sysroot/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1
           ls /opt/arm64-sysroot/usr/lib/aarch64-linux-gnu/libstdc++.so.6
           ls /opt/arm64-sysroot/usr/include/SDL2/SDL.h
           ls /opt/arm64-sysroot/usr/lib/aarch64-linux-gnu/libSDL2.so
