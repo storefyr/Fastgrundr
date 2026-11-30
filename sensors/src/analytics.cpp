@@ -14,32 +14,30 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kRad2Deg = 180.0 / kPi;
 
-struct PVec { double t, x, y, z; };
-
 // Fælles puls-estimat (autokorrelation pr. akse på uniformt gitter) — bruges af
 // både AccelAnalytics (lineær bevægelse) og MagAnalytics (magnetfelt).
-void pulseFromSeries(const std::vector<PVec>& w, double windowSec, int gridHz, double minHz,
-                     double maxHz, double minConf, double& bpm, double& conf) {
-    const int n = static_cast<int>(windowSec * gridHz);
+// C = vilkårlig container med size()/at(i) (RingBuffer) — læses DIREKTE, så der
+// hverken allokeres eller kopieres i puls-beregningen; g = genbrugt gitter-buffer.
+template <typename C>
+void pulseFromSeries(const C& w, double* g, int n, double hz, double minHz, double maxHz,
+                     double minConf, double& bpm, double& conf) {
     if (n < 8 || w.size() < 2) {
         bpm = 0.0;
         conf = 0.0;
         return;
     }
-    const double hz = static_cast<double>(gridHz);
-    const double t0 = w.front().t;
+    const double t0 = w.at(0).t;
     // Resample hver akse af den SIGNEDE serie til uniformt gitter (|lin| ville
     // fordoble frekvensen, derfor pr. akse).
-    std::vector<double> g(static_cast<size_t>(n) * 3, 0.0);
     for (size_t i = 0; i + 1 < w.size(); ++i) {
-        const double ta = w[i].t, tb = w[i + 1].t;
+        const double ta = w.at(i).t, tb = w.at(i + 1).t;
         if (tb <= ta) continue;
         int ia = static_cast<int>(std::floor((ta - t0) * hz));
         int ib = static_cast<int>(std::ceil((tb - t0) * hz));
         if (ia < 0) ia = 0;
         if (ib > n - 1) ib = n - 1;
-        const double va[3] = {w[i].x, w[i].y, w[i].z};
-        const double vb[3] = {w[i + 1].x, w[i + 1].y, w[i + 1].z};
+        const double va[3] = {w.at(i).x, w.at(i).y, w.at(i).z};
+        const double vb[3] = {w.at(i + 1).x, w.at(i + 1).y, w.at(i + 1).z};
         for (int k = ia; k <= ib; ++k) {
             double wt = (t0 + k / hz - ta) / (tb - ta);
             if (wt < 0.0) wt = 0.0;
@@ -104,12 +102,12 @@ void AccelAnalytics::reset() {
 }
 
 void AccelAnalytics::computePulse() {
-    // kopiér vinduet i logisk rækkefølge (computePulse kører kun hver 0.25 s — ikke hot path)
-    std::vector<PVec> w;
-    w.reserve(pulseWin_.size());
-    pulseWin_.forEach([&](const VecPt& p) { w.push_back({p.t, p.x, p.y, p.z}); });
-    pulseFromSeries(w, cfg_.pulseWindowSec, cfg_.pulseGridHz, cfg_.pulseMinHz, cfg_.pulseMaxHz,
-                    cfg_.bpmMinConf, bpm_, bpmConf_);
+    // Læser vinduet DIREKTE fra ringbufferen (at(i)) — ingen kopi, ingen allokering;
+    // gitter-buffer genbruges (resize reallokerer ikke ved samme størrelse).
+    const int n = static_cast<int>(cfg_.pulseWindowSec * cfg_.pulseGridHz);
+    if (pulseGrid_.size() < static_cast<size_t>(n) * 3) pulseGrid_.resize(static_cast<size_t>(n) * 3);
+    pulseFromSeries(pulseWin_, pulseGrid_.data(), n, static_cast<double>(cfg_.pulseGridHz),
+                    cfg_.pulseMinHz, cfg_.pulseMaxHz, cfg_.bpmMinConf, bpm_, bpmConf_);
 }
 
 Frame AccelAnalytics::push(const AccelSample& s) {
@@ -222,14 +220,17 @@ void MagAnalytics::reset() {
 }
 
 void MagAnalytics::computePulse() {
-    std::vector<PVec> w;
-    w.reserve(pulseWin_.size());
-    pulseWin_.forEach([&](const VecPt& p) { w.push_back({p.t, p.x, p.y, p.z}); });
-    pulseFromSeries(w, cfg_.pulseWindowSec, cfg_.pulseGridHz, cfg_.pulseMinHz, cfg_.pulseMaxHz,
-                    cfg_.bpmMinConf, bpm_, bpmConf_);
+    const int n = static_cast<int>(cfg_.pulseWindowSec * cfg_.pulseGridHz);
+    if (pulseGrid_.size() < static_cast<size_t>(n) * 3) pulseGrid_.resize(static_cast<size_t>(n) * 3);
+    pulseFromSeries(pulseWin_, pulseGrid_.data(), n, static_cast<double>(cfg_.pulseGridHz),
+                    cfg_.pulseMinHz, cfg_.pulseMaxHz, cfg_.bpmMinConf, bpm_, bpmConf_);
 }
 
 MagFrame MagAnalytics::push(const MagSample& s) {
+    return push(s, 0.0, 0.0, 0.0);  // ingen tyngdekraft → flad antagelse
+}
+
+MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz) {
     MagFrame f;
     f.t = s.t;
     f.x = s.x;
@@ -237,6 +238,20 @@ MagFrame MagAnalytics::push(const MagSample& s) {
     f.z = s.z;
     f.mag = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z);
     f.headingDeg = std::atan2(s.y, s.x) * kRad2Deg;
+    // Tilt-kompenseret heading: hvis tyngdekraftsvektor er givet (fra accel),
+    // projiceres magnetfeltet ned i vandret plan før atan2 — stabil uanset vinkel.
+    const double gmag = std::sqrt(gx * gx + gy * gy + gz * gz);
+    if (gmag > 1e-6) {
+        const double roll = std::atan2(gy, gz);
+        const double pitch = std::atan2(-gx, std::sqrt(gy * gy + gz * gz));
+        const double cr = std::cos(roll), sr = std::sin(roll);
+        const double cp = std::cos(pitch), sp = std::sin(pitch);
+        const double xh = s.x * cp + s.y * sr * sp + s.z * cr * sp;
+        const double yh = s.y * cr - s.z * sr;
+        f.headingTiltDeg = std::atan2(yh, xh) * kRad2Deg;
+    } else {
+        f.headingTiltDeg = f.headingDeg;
+    }
 
     if (!init_) {
         smooth_ = f.mag;

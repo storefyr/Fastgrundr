@@ -8,8 +8,10 @@
 #include <cstdio>
 #include <cstring>
 
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -107,6 +109,108 @@ bool runGuarded(const std::function<void(int)>& work, int timeoutMs, std::string
     log("WARN", "runGuarded: arbejde nåede ikke at svare inden " + std::to_string(timeoutMs) +
                     " ms — child dræbt og høstet (ingen zombie, parent ikke blokeret)");
     return false;
+}
+
+int openGuarded(const char* path, int flags, int timeoutMs) {
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return -1;
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(sv[0]);
+        ::close(sv[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        // ---- child: åbner path; hænger den, dræbes den af parent ved timeout ----
+        ::close(sv[0]);
+        const int fd = ::open(path, flags | O_CLOEXEC);
+        char cmsgBuf[CMSG_SPACE(sizeof(int))];
+        if (fd >= 0) {
+            std::memset(cmsgBuf, 0, sizeof cmsgBuf);
+            struct msghdr mh;
+            std::memset(&mh, 0, sizeof mh);
+            char iovBuf[1] = {'k'};
+            struct iovec iov;
+            iov.iov_base = iovBuf;
+            iov.iov_len = 1;
+            mh.msg_iov = &iov;
+            mh.msg_iovlen = 1;
+            mh.msg_control = cmsgBuf;
+            mh.msg_controllen = sizeof cmsgBuf;
+            struct cmsghdr* cmsg = CMSG_FIRSTHDR(&mh);
+            cmsg->cmsg_level = SOL_SOCKET;
+            cmsg->cmsg_type = SCM_RIGHTS;
+            cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+            std::memcpy(CMSG_DATA(cmsg), &fd, sizeof(int));
+            ::sendmsg(sv[1], &mh, 0);
+            ::close(fd);
+        } else {
+            char iovBuf[1] = {'e'};
+            struct iovec iov;
+            iov.iov_base = iovBuf;
+            iov.iov_len = 1;
+            struct msghdr mh;
+            std::memset(&mh, 0, sizeof mh);
+            mh.msg_iov = &iov;
+            mh.msg_iovlen = 1;
+            ::sendmsg(sv[1], &mh, 0);
+        }
+        ::close(sv[1]);
+        ::_exit(0);
+    }
+    ::close(sv[1]);
+    const int fd = sv[0];
+    const double deadline = nowMs() + timeoutMs;
+    int gotFd = -1;
+    bool done = false;
+    for (;;) {
+        const double remain = deadline - nowMs();
+        if (remain <= 0) break;
+        struct pollfd pfd { fd, POLLIN, 0 };
+        const int slice = remain > 20 ? 20 : static_cast<int>(remain);
+        const int r = ::poll(&pfd, 1, slice);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) continue;
+        char buf[1];
+        char cmsgBuf[CMSG_SPACE(sizeof(int))];
+        struct iovec iov;
+        iov.iov_base = buf;
+        iov.iov_len = 1;
+        struct msghdr mh;
+        std::memset(&mh, 0, sizeof mh);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        mh.msg_control = cmsgBuf;
+        mh.msg_controllen = sizeof cmsgBuf;
+        const ssize_t n = ::recvmsg(fd, &mh, 0);
+        if (n > 0) {
+            if (buf[0] == 'k') {
+                struct cmsghdr* cmsg = CMSG_FIRSTHDR(&mh);
+                if (cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS)
+                    std::memcpy(&gotFd, CMSG_DATA(cmsg), sizeof(int));
+            }
+            done = true;
+            break;
+        }
+        if (n == 0) { done = true; break; }  // child lukket uden svar
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+        break;
+    }
+    ::close(fd);
+    if (done && gotFd >= 0) {
+        int st = 0;
+        ::waitpid(pid, &st, 0);
+        return gotFd;
+    }
+    reapChildKill(pid, 2000);
+    if (!done)
+        log("WARN", std::string("openGuarded: open(\"") + path +
+                        "\") nåede ikke at svare inden " + std::to_string(timeoutMs) +
+                        " ms — child dræbt og høstet (parent ikke blokeret)");
+    return -1;
 }
 
 }  // namespace skyggelund::sensors::detail

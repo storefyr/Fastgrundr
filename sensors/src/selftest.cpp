@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -304,10 +305,20 @@ bool scenarioGuard() {
     const bool resOk = res == "ok\n";
     std::string res2;
     const bool okSlow = detail::runGuarded([](int) { ::sleep(5); }, 300, res2);
-    const bool ok = okFast && resOk && !okSlow;
-    char m[200];
-    std::snprintf(m, sizeof m, "scenarie=guard %s hurtigt=%d resultat='%s' hæng-ved-timeout=%d",
-                  ok ? "OK" : "FAIL", (int)okFast, res.c_str(), (int)(!okSlow));
+    // openGuarded: /dev/null svarer i tide; en fifo uden writer hænger i open() i
+    // child'en og dræbes ved timeout — parent får -1 uden at blokere.
+    const int fdNull = detail::openGuarded("/dev/null", O_RDONLY, 1000);
+    if (fdNull >= 0) ::close(fdNull);
+    char fifo[128];
+    std::snprintf(fifo, sizeof fifo, "/tmp/skyggelund-fifo-%d", static_cast<int>(::getpid()));
+    ::mkfifo(fifo, 0600);
+    const int fdFifo = detail::openGuarded(fifo, O_RDONLY, 300);
+    ::unlink(fifo);
+    const bool ok = okFast && resOk && !okSlow && fdNull >= 0 && fdFifo < 0;
+    char m[240];
+    std::snprintf(m, sizeof m,
+                  "scenarie=guard %s hurtigt=%d resultat='%s' hæng-ved-timeout=%d openGuarded(devnull)=%d openGuarded(fifo-hæng)=%d",
+                  ok ? "OK" : "FAIL", (int)okFast, res.c_str(), (int)(!okSlow), fdNull, fdFifo);
     slog(m);
     return ok;
 }
@@ -439,6 +450,29 @@ bool scenarioIioMag() {
     return ok;
 }
 
+bool scenarioMagHeadingTilt() {
+    // Verden: felt B=(30,40,0) → flad heading = atan2(40,30) = 53.13°.
+    // Enhed rullet 30° om x-aksen: tyngdekraft g=(0,-sin30,cos30), målt felt m=R_x(30°)·B.
+    // Tilt-kompenseret heading skal stadig være 53.13°, rå heading må ikke.
+    MagAnalytics an;
+    const double phi = 30.0 * 3.14159265358979323846 / 180.0;
+    const double Bx = 30.0, By = 40.0, Bz = 0.0;
+    const double mx = Bx;
+    const double my = By * std::cos(phi) - Bz * std::sin(phi);
+    const double mz = By * std::sin(phi) + Bz * std::cos(phi);
+    const double gx = 0.0, gy = -std::sin(phi), gz = std::cos(phi);
+    MagFrame f;
+    for (int i = 0; i < 150; ++i) f = an.push({i / 50.0, mx, my, mz}, gx, gy, gz);
+    const double expect = std::atan2(By, Bx) * 180.0 / 3.14159265358979323846;
+    const bool ok = approx(f.headingTiltDeg, expect, 2.0) &&
+                    std::fabs(f.headingDeg - expect) > 2.0;
+    char m[220];
+    std::snprintf(m, sizeof m, "scenarie=mag-heading-tilt %s tilt=%.1f raa=%.1f forventet=%.1f",
+                  ok ? "OK" : "FAIL", f.headingTiltDeg, f.headingDeg, expect);
+    slog(m);
+    return ok;
+}
+
 bool scenarioGracefulMag() {
     // sensord-mag uden systembus/libdbus skal fejle PÆNT, aldrig crashe.
     auto src = makeSensordMagSource();
@@ -463,7 +497,8 @@ bool runSelfTest() {
                       scenarioEvdev(), scenarioFile(),       scenarioIio(),    scenarioGuard(),
                       scenarioGraceful(),
                       scenarioMagRest(), scenarioMagHeading(), scenarioMagDisturbance(),
-                      scenarioMagPulse(), scenarioIioMag(),   scenarioGracefulMag()};
+                      scenarioMagPulse(), scenarioIioMag(),   scenarioMagHeadingTilt(),
+                      scenarioGracefulMag()};
     for (bool b : r) {
         ++total;
         if (b) ++pass;

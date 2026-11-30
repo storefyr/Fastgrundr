@@ -25,4 +25,10 @@ bool reapChildNoBlock(pid_t pid, int timeoutMs);
 // så ingen zombie efterlades.
 void reapChildKill(pid_t pid, int timeoutMs);
 
+// Åbn path i en ISOLERET child og overfør fd til parent via SCM_RIGHTS over en
+// socketpair. Parent venter med poll+deadline; ved timeout dræbes child (SIGKILL)
+// og høstes. Returnerer fd >= 0 ved succes, -1 ved fejl/timeout — så et hængt
+// open() (kernel-hang) aldrig kan fryse parent-processen.
+int openGuarded(const char* path, int flags, int timeoutMs);
+
 }  // namespace skyggelund::sensors::detail

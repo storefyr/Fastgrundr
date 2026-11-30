@@ -51,9 +51,11 @@ public:
     std::string detail() const { return path_ + (loop_ ? " (loop)" : ""); }
 
     bool openBase() {
-        fd_ = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC);
+        // Åbningen sker i en bevogtet child (openGuarded, fd via SCM_RIGHTS) —
+        // selv et hængt open() kan aldrig fryse parent.
+        fd_ = detail::openGuarded(path_.c_str(), O_RDONLY, 2000);
         if (fd_ < 0) {
-            log("WARN", "file: kan ikke åbne " + path_ + ": " + std::strerror(errno));
+            log("WARN", "file: kan ikke åbne " + path_ + " (bevogtet, timeout/fejl)");
             return false;
         }
         return true;
@@ -170,10 +172,12 @@ public:
         dec_.setAxisResolution(detail::kAbsZ, rz);
         device_ = pathBuf;
         devName_ = nameBuf;
-        // Selve open() af den probede char-dev er ikke-blokerende (O_NONBLOCK med det samme).
-        fd_ = ::open(device_.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        // Selve open() af den probede char-dev kører i en bevogtet child
+        // (openGuarded: fd overføres via SCM_RIGHTS) — O_NONBLOCK + timeout,
+        // så et hængt driver-kald aldrig kan fryse spillet.
+        fd_ = detail::openGuarded(device_.c_str(), O_RDONLY | O_NONBLOCK, 2000);
         if (fd_ < 0) {
-            log("WARN", "evdev: kan ikke åbne " + device_ + ": " + std::strerror(errno));
+            log("WARN", "evdev: kan ikke åbne " + device_ + " (bevogtet, timeout/fejl)");
             return false;
         }
         log("INFO", "evdev: åbnede " + device_ + " (\"" + devName_ + "\")");

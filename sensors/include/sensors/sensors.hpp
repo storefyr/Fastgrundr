@@ -54,6 +54,7 @@ public:
         }
     }
     const T& front() const { return buf_[head_]; }
+    const T& at(size_t i) const { return buf_[(head_ + i) % N]; }  // logisk indeks — O(1), ingen kopi
     bool empty() const { return count_ == 0; }
     size_t size() const { return count_; }
     void clear() {
@@ -156,6 +157,7 @@ private:
     detail::RingBuffer<TiltPt, 1024> calmWin_;
     double lastPulseCalcT_ = -1e9;
     double bpm_ = 0.0, bpmConf_ = 0.0;
+    std::vector<double> pulseGrid_;  // genbrugt gitter-buffer — puls uden nye allokeringer
     void computePulse();
 };
 
@@ -201,7 +203,10 @@ struct MagFrame {
     double bpm = 0.0;           // dominerende puls 0.8-2.5 Hz i slag/min (0 = ingen)
     double bpmConf = 0.0;       // 0..1
     double calm = 1.0;          // rolighed 0..1 ud fra relativ varians af feltstyrken
-    double headingDeg = 0.0;    // atan2(y, x) i grader (rå konvention — spillet tolker)
+    double headingDeg = 0.0;    // atan2(y, x) i grader, flad enhed (rå konvention — spillet tolker)
+    double headingTiltDeg = 0.0;  // tilt-kompenseret heading (kræver tyngdekraft fra accel);
+                                  // uden tyngdekraft = headingDeg. Stabil uanset hvordan
+                                  // enheden holdes/vinkles i rummet.
 };
 
 class MagAnalytics {
@@ -221,7 +226,10 @@ public:
 
     MagAnalytics() = default;
     explicit MagAnalytics(Config cfg);
-    MagFrame push(const MagSample& s);
+    MagFrame push(const MagSample& s);  // flad antagelse: headingTiltDeg = headingDeg
+    // Med tyngdekraftsvektor (gx,gy,gz i g, f.eks. fra AccelAnalytics::Frame) beregnes
+    // tilt-kompenseret heading — præcis uanset enhedens vinkel i rummet.
+    MagFrame push(const MagSample& s, double gx, double gy, double gz);
     void reset();
     const Config& config() const { return cfg_; }
 
@@ -241,6 +249,7 @@ private:
     detail::RingBuffer<Pt, 1024> calmWin_;
     double lastPulseCalcT_ = -1e9;
     double bpm_ = 0.0, bpmConf_ = 0.0;
+    std::vector<double> pulseGrid_;  // genbrugt gitter-buffer — puls uden nye allokeringer
     void computePulse();
 };
 

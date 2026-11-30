@@ -34,7 +34,7 @@ kun i en isoleret child-proces, så et driver-crash aldrig kan crashe spillet.
 cmake -S . -B build-native && cmake --build build-native
 # Kun sensor-check (ingen SDL2 nødvendig):
 cmake -S smoke/sensor-check -B build-sensor && cmake --build build-sensor
-./build-sensor/skyggelund-sensor-check --selftest   # "[sensor-selftest] OK scenarier=15/15"
+./build-sensor/skyggelund-sensor-check --selftest   # "[sensor-selftest] OK scenarier=16/16"
 
 # Cross til aarch64 uden Sailfish SDK (Debian/Ubuntu/CI):
 RPM_BUILD_CMAKE_ARGS="-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/aarch64-cross.toolchain.cmake" \
@@ -94,11 +94,14 @@ service og sensor-node opdages ved `ListNames`/`Introspect`, i en isoleret child
 crash-sikkert), så **iio** (`/sys/bus/iio/devices`, `in_accel_*_raw`+`in_accel_scale`),
 så **evdev** (`/dev/input/event*`), plus **file** til replay. libdbus dlopen'es ved
 køretid, så der er ingen ekstra link-afhængighed; alle prøver normaliseres til g ved
-autokalibrering (m/s²/g/mg detekteres automatisk).
+autokalibrering (m/s²/g/mg detekteres automatisk). Alle kilder åbnes totalt isoleret:
+sensord i forked child, og iio/evdev/file via `detail::openGuarded`/`runGuarded`
+(fd overføres med SCM_RIGHTS; timeout → SIGKILL+høst), så et kernel-hang aldrig fryser
+programmet. Puls-beregningen læser ringbufferne direkte (ingen kopier/allokeringer).
 
 ```sh
 # På enheden eller i CI (qemu) — syntetiske scenarier uden hardware:
-skyggelund-sensor-check --selftest          # logger "[sensor-selftest] OK scenarier=15/15"
+skyggelund-sensor-check --selftest          # logger "[sensor-selftest] OK scenarier=16/16"
 
 # Live fra hardware, 10 sekunder, 10 linjer/s på stderr:
 skyggelund-sensor-check --source auto --duration 10
@@ -125,13 +128,15 @@ rækkefølgen `rawxyz`, `xyz`, …) så **iio**, plus **file** til replay.
 
 - **Feltstyrke**: `mag` (|m|), `smooth` (EMA-udjævnet), `jerk` (|d mag/dt|)
 - **Kompas/orientering**: `headingDeg` = rå `atan2(y, x)` i grader for en fladt liggende
-  enhed — hvad der er "nord" og hvordan telefonen holdes, bestemmer spillet selv
+  enhed; `headingTiltDeg` = tilt-kompenseret heading via `MagAnalytics::push(s, gx, gy, gz)`
+  med tyngdekraftsvektoren fra `AccelAnalytics::Frame` — stabil uanset hvordan enheden
+  vinkles i rummet. Hvad der er "nord" bestemmer spillet selv
 - **Forstyrrelser** (metal i nærheden): `distPeak`/`distCount` over et 0.6 s vindue
 - **Rytmisk puls**: `bpm`/`bpmConf` (48–150 slag/min via autokorrelation, samme algoritme som accel)
 - **Rolighed**: `calm` (0..1 ud fra relativ varians af feltstyrken)
 
 ```sh
-skyggelund-sensor-check --selftest          # "[sensor-selftest] OK scenarier=15/15" (accel + mag)
+skyggelund-sensor-check --selftest          # "[sensor-selftest] OK scenarier=16/16" (accel + mag)
 skyggelund-sensor-check --mag --source auto --duration 10     # live kompas, rå værdier
 skyggelund-sensor-check --mag --source file:/tmp/mag.txt --loop
 ```
