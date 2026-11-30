@@ -9,8 +9,12 @@ kun i en isoleret child-proces, så et driver-crash aldrig kan crashe spillet.
 
 ## Repository-struktur
 
+- `sensors/` — sensor-lag (accelerometer): kilder (sensord via system-D-Bus i isoleret
+  child-proces, evdev, fil) + generisk analytik (hældning, ryk, puls, rolighed) + selftest.
+  Statisk bibliotek `libskyggelund_sensors.a`, ingen eksterne afhængigheder (libdbus dlopen'es)
 - `smoke/dual-path/` — "Dual-Path røgtest": portrætvindue, jordbrun baggrund,
   bevægelig prototype-karakter ved berøring, 60 FPS, hardware-probe + software-fallback
+- `smoke/sensor-check/` — CLI `skyggelund-sensor-check` over sensor-laget (se nedenfor)
 - `rpm/` — RPM-spec (`skyggelund-smoke.spec`)
 - `packaging/` — launcher-indgang (`.desktop` + SVG-ikon til app-rækken)
 - `tools/build_rpm.sh` — bygger aarch64-RPM (Sailfish SDK `mb2`/`sfdk`, eller generisk `rpmbuild`)
@@ -25,8 +29,11 @@ kun i en isoleret child-proces, så et driver-crash aldrig kan crashe spillet.
 ## Build
 
 ```sh
-# Native (udviklingsmaskine, kræver libsdl2-dev):
-cmake -S smoke/dual-path -B build-native && cmake --build build-native
+# Native (udviklingsmaskine, kræver libsdl2-dev) — bygger hele roden (sensors + begge smoke-mål):
+cmake -S . -B build-native && cmake --build build-native
+# Kun sensor-check (ingen SDL2 nødvendig):
+cmake -S smoke/sensor-check -B build-sensor && cmake --build build-sensor
+./build-sensor/skyggelund-sensor-check --selftest
 
 # Cross til aarch64 uden Sailfish SDK (Debian/Ubuntu/CI):
 RPM_BUILD_CMAKE_ARGS="-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/aarch64-cross.toolchain.cmake" \
@@ -63,10 +70,44 @@ curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/on
 ```
 
 Scriptet installerer seneste RPM, kører røgtesten 25 sekunder (SFOS har ingen `timeout`,
-derfor baggrund + sleep + kill), analyserer loggen og udskriver en kopier-venlig rapport
+derfor baggrund + sleep + kill), kører derefter sensor-selftest + 8 sekunders live
+accelerometer-kørsel, analyserer loggene og udskriver en kopier-venlig rapport
 mellem `=== KOPIÉR FRA HER ===` / `=== KOPIÉR TIL HER ===` med PASS/FAIL på: opstart,
-software-rendering (wl_shm), SDL/GPU/EGL-fejl og SIGSEGV. Rapporten gemmes også på
-enheden i `/tmp/skyggelund-rapport.txt`, fuld log i `/tmp/skyggelund-smoke-run.log`.
+software-rendering (wl_shm), SDL/GPU/EGL-fejl, SIGSEGV, loopback-sync, sensor-selftest
+og live sensor-data fra hardware. Rapporten gemmes også på enheden i
+`/tmp/skyggelund-rapport.txt`, fuld log i `/tmp/skyggelund-smoke-run.log`,
+sensor-logs i `/tmp/skyggelund-sensor-*.log`.
+
+## Sensor-lag (accelerometer) — data til alle spil-scenarier
+
+`sensors/` leverer rå accelerometer-prøver i **g** (inkl. tyngdekraft) plus generiske,
+game-agnostiske afledte mål — Skyggelund Saga bestemmer selv, hvad de betyder:
+
+- **Verdensbalance** (rolig/præcis): `rollDeg`/`pitchDeg` (hældning fra tyngdekraft), `calm` (0..1 rolighed)
+- **Ryst** (energi): `lin`/`shakePeak`/`shakeCount`/`jerk` (lineær bevægelse og ryk)
+- **Tyngdekraft-puslespil** (kugle i labyrint): `gx/gy/gz` (tyngdekraftsvektor) eller `roll/pitch`
+- **Hjertebanken** (rytmisk puls): `bpm`/`bpmConf` (dominerende puls 48–150 slag/min via autokorrelation)
+
+Kilder (auto-rækkefølge): **sensord** (Sailfish sensor framework over system-D-Bus
+`com.nokia.SensorService`, i en isoleret child-proces — crash-sikkert), så **evdev**
+(`/dev/input/event*`), plus **file** til replay. libdbus dlopen'es ved køretid, så der
+er ingen ekstra link-afhængighed; alle prøver normaliseres til g ved autokalibrering.
+
+```sh
+# På enheden eller i CI (qemu) — syntetiske scenarier uden hardware:
+skyggelund-sensor-check --selftest          # logger "[sensor-selftest] OK scenarier=7/7"
+
+# Live fra hardware, 10 sekunder, 10 linjer/s på stderr:
+skyggelund-sensor-check --source auto --duration 10
+# Eksplicit kilde eller replay:
+skyggelund-sensor-check --source sensord --duration 30
+skyggelund-sensor-check --source evdev --device /dev/input/event3 --duration 30
+skyggelund-sensor-check --source file:/tmp/optagelse.txt --loop --duration 60
+```
+
+I C++ (fra Skyggelund-Saga): link `libskyggelund_sensors.a`, inkluder
+`<sensors/sensors.hpp>`, åbn en kilde med `makeAutoSource()`/`makeSensordSource()` og
+kør hver prøve gennem `AccelAnalytics::push()` → `Frame`.
 
 ## Fra en ekstern maskine (SSH) — alternativ til on-device
 

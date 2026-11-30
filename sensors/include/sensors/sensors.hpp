@@ -1,0 +1,126 @@
+// ============================================================================
+//  Skyggelund Saga / Fastgrundr — sensor-lag (accelerometer)
+//
+//  Generisk, game-agnostisk adgang til accelerometer-data på Jolla Phone
+//  2026 (Sailfish OS 5.x, aarch64). Skyggelund Saga (Sjælen) linker dette
+//  bibliotek og bestemmer SELV, hvad data betyder i hvert scenarie:
+//  Verdensbalance (rolig hældning), ryst af lygte, kugle-i-labyrint
+//  (tyngdekraft), hjertebanken (rytmisk puls) — alt sammen bygger på de
+//  samme rå prøver + de generiske afledte mål her.
+//
+//  Enheder: alle prøver og afledte mål er i g (1 g = 9.80665 m/s²),
+//  tyngdekraft INKLUDERET i rå x/y/z.
+//
+//  Kilder (auto-rækkefølge i makeAutoSource):
+//    - sensord: Sailfish sensor framework over system-D-Bus
+//      (com.nokia.SensorService). Kører i en ISOLERET child-proces, der
+//      skriver parse'de prøver på et pipe — et crash i D-Bus-koden kan
+//      aldrig crashe spillet (samme mønster som GPU-proben i dual-path).
+//      libdbus-1.so.3 dlopen'es ved køretid, så der er ingen
+//      build/link-afhængighed.
+//    - evdev:   direkte /dev/input/event* (hvis noden er tilgængelig).
+//    - file:    tekstlinjer "t x y z" (replay/test).
+//
+//  SOP "Fastgrundr-filteret": ingen kilde må kunne crashe parent-processen;
+//  ved fejl returnerer open() false og næste kilde prøves.
+// ============================================================================
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace skyggelund::sensors {
+
+// Én accelerometer-prøve. t = sekunder (vilkårlig, men monoton oprindelse).
+struct AccelSample {
+    double t = 0.0;
+    double x = 0.0, y = 0.0, z = 0.0;  // rå acceleration i g (inkl. tyngdekraft)
+};
+
+// Kilde-interface: ikke-blokerende læsning med timeout.
+class IAccelSource {
+public:
+    virtual ~IAccelSource() = default;
+    virtual std::string name() const = 0;    // "sensord" | "evdev" | "file"
+    virtual std::string detail() const = 0;  // enhedssti / D-Bus-detaljer / filsti
+    virtual bool open() = 0;                 // false = ikke tilgængelig (aldrig crash)
+    virtual bool read(AccelSample& out, int timeoutMs) = 0;  // false = timeout/EOF
+    virtual void close() = 0;
+};
+
+std::unique_ptr<IAccelSource> makeSensordSource();                          // sensord via system-D-Bus (child-proces)
+std::unique_ptr<IAccelSource> makeEvdevSource(const std::string& device = "");  // tom = autoscan /dev/input/event*
+std::unique_ptr<IAccelSource> makeFileSource(const std::string& path, bool loop = false);
+std::unique_ptr<IAccelSource> makeAutoSource();  // sensord -> evdev (første der virker)
+
+// ---------------------------------------------------------------------------
+//  Generisk analytik — afledte mål som spillene frit kan bruge:
+//    hældning (roll/pitch), lineær bevægelse, ryk/energi (shake),
+//    dominerende puls i slag/min (bpm) og rolighed (calm).
+// ---------------------------------------------------------------------------
+struct Frame {
+    double t = 0.0;
+    double x = 0.0, y = 0.0, z = 0.0;   // rå prøve i g
+    double gx = 0.0, gy = 0.0, gz = 0.0;  // tyngdekrafts-estimat (EMA) i g
+    double lx = 0.0, ly = 0.0, lz = 0.0;  // lineær bevægelse (rå minus tyngdekraft) i g
+    double mag = 0.0;   // |rå| i g
+    double lin = 0.0;   // |lineær| i g
+    double jerk = 0.0;  // |d(lineær)/dt| i g/s
+    double rollDeg = 0.0;   // hældning omkring x-aksen udledt af tyngdekraft, grader
+    double pitchDeg = 0.0;  // hældning omkring y-aksen, grader
+    double shakePeak = 0.0;     // største |lineær| i ryk-vinduet, g
+    unsigned shakeCount = 0;    // antal ryk over tærsklen i ryk-vinduet
+    double bpm = 0.0;           // dominerende puls 0.8-2.5 Hz i slag/min (0 = ingen fundet)
+    double bpmConf = 0.0;       // hvor sikker puls-estimatet er, 0..1
+    double calm = 1.0;          // rolighed 0..1 (1 = helt stille) ud fra hældningsvarians
+};
+
+class AccelAnalytics {
+public:
+    struct Config {
+        double gravityTauSec = 0.35;    // EMA-tidskonstant for tyngdekrafts-estimatet
+        double shakeThresholdG = 1.2;   // ryk-tærskel (|lineær| over dette = ryk)
+        double shakeRefractorySec = 0.25;
+        double shakeWindowSec = 0.6;    // ryk-vindue (shakePeak/shakeCount kigger her)
+        double pulseMinHz = 0.8;        // puls-bånd 0.8-2.5 Hz = 48-150 slag/min
+        double pulseMaxHz = 2.5;
+        double pulseWindowSec = 4.0;    // analysevindue for puls
+        int pulseGridHz = 50;           // intern uniform gitter til puls
+        double bpmMinConf = 0.35;       // mindste korrelation før bpm rapporteres
+        double calmWindowSec = 1.0;     // vindue for rolighed
+    };
+
+    AccelAnalytics() = default;
+    explicit AccelAnalytics(Config cfg);
+    Frame push(const AccelSample& s);
+    void reset();
+    const Config& config() const { return cfg_; }
+
+private:
+    Config cfg_;
+    bool init_ = false;
+    double lastT_ = 0.0;
+    double gx_ = 0.0, gy_ = 0.0, gz_ = 0.0;
+    double plx_ = 0.0, ply_ = 0.0, plz_ = 0.0;
+    double lastShakeT_ = -1e9;
+    struct Pt { double t, v; };
+    struct VecPt { double t, x, y, z; };
+    struct TiltPt { double t, roll, pitch; };
+    // små ringbuffere via std::vector som kø (antal prøver er små ved 50-200 Hz)
+    std::vector<Pt> shakeWin_;
+    std::vector<double> shakeTimes_;
+    std::vector<VecPt> pulseWin_;
+    std::vector<TiltPt> calmWin_;
+    double lastPulseCalcT_ = -1e9;
+    double bpm_ = 0.0, bpmConf_ = 0.0;
+    void computePulse();
+};
+
+// Selftest: syntetiske scenarier (hvile, hældning, ryst, puls) gennem
+// analytikken + parser-tests af evdev/file-kilder + graceful degradation
+// af sensord uden systembus. Logger "[sensor-selftest] ..." på stderr.
+// Returnerer true ved PASS.
+bool runSelfTest();
+
+}  // namespace skyggelund::sensors

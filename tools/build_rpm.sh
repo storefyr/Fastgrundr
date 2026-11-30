@@ -82,7 +82,7 @@ elif command -v rpmbuild >/dev/null 2>&1; then
     cp "$SPEC" "$SPEC_COPY"
     sed -i "s/^Version:.*/Version:        $VERSION/" "$SPEC_COPY"
     if [ -n "${RPM_BUILD_CMAKE_ARGS:-}" ]; then
-        sed -i "s|cmake -S smoke/dual-path -B build -DCMAKE_BUILD_TYPE=Release|cmake -S smoke/dual-path -B build -DCMAKE_BUILD_TYPE=Release $RPM_BUILD_CMAKE_ARGS|" "$SPEC_COPY"
+        sed -i "s|cmake -S . -B build -DCMAKE_BUILD_TYPE=Release|cmake -S . -B build -DCMAKE_BUILD_TYPE=Release $RPM_BUILD_CMAKE_ARGS|" "$SPEC_COPY"
     fi
     log INFO "Bygger med rpmbuild (topdir: $WORK) ..."
     rpmbuild -bb --nodeps --target aarch64-linux \

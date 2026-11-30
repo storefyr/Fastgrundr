@@ -30,7 +30,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-            rpm rpm2cpio cpio pkgconf cmake make git file binutils
+            rpm rpm2cpio cpio pkgconf cmake make git file binutils \
+            qemu-user-static
 
       - name: Hent arm64 SDL2 som .deb'er og udpak til /opt/arm64-sysroot
         run: |
@@ -49,9 +50,21 @@ jobs:
           # apt-get download løser ingen afhængigheder — det er netop pointen:
           # vi skal ikke installere libc6:arm64 osv., kun bruge SDL2-headerne
           # og libSDL2.so til cross-linking.
-          apt-get download libsdl2-2.0-0:arm64 libsdl2-dev:arm64
+          # libc6/libstdc++6/libgcc-s1:arm64 = køretidsafhængigheder for
+          # qemu-aarch64-selftest af skyggelund-sensor-check (den binære mål
+          # uden SDL2 skal kunne køre under qemu med dette sysroot).
+          apt-get download libsdl2-2.0-0:arm64 libsdl2-dev:arm64 \
+            libc6:arm64 libstdc++6:arm64 libgcc-s1:arm64
           sudo mkdir -p /opt/arm64-sysroot
           for d in /tmp/arm64-debs/*.deb; do sudo dpkg -x "$d" /opt/arm64-sysroot; done
+          # qemu-aarch64 slår broderen op under -L sysroot'et — symlinket SKAL
+          # have et relativt target (et absolutt target ville pege på runnerens
+          # eget /lib og fejle).
+          sudo mkdir -p /opt/arm64-sysroot/lib64
+          sudo ln -sf ../usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 \
+            /opt/arm64-sysroot/lib64/ld-linux-aarch64.so.1
+          ls -l /opt/arm64-sysroot/lib64/ld-linux-aarch64.so.1
+          ls /opt/arm64-sysroot/usr/lib/aarch64-linux-gnu/libstdc++.so.6
           ls /opt/arm64-sysroot/usr/include/SDL2/SDL.h
           ls /opt/arm64-sysroot/usr/lib/aarch64-linux-gnu/libSDL2.so
           ls /opt/arm64-sysroot/usr/lib/aarch64-linux-gnu/pkgconfig/sdl2.pc
@@ -69,12 +82,23 @@ jobs:
           echo "Validerer $RPM_FILE"
           rpm -qp --info "$RPM_FILE" | grep -q "Architecture: aarch64"
           rpm -qpl "$RPM_FILE" | grep -q "/usr/bin/dual_path_smoke"
+          rpm -qpl "$RPM_FILE" | grep -q "/usr/bin/skyggelund-sensor-check"
           rpm -qpl "$RPM_FILE" | grep -q "/usr/share/applications/skyggelund-smoke.desktop"
           rpm -qpl "$RPM_FILE" | grep -q "icons/hicolor/scalable/apps/skyggelund-smoke.svg"
           rm -rf /tmp/rpmx && mkdir -p /tmp/rpmx && cd /tmp/rpmx
           rpm2cpio "$GITHUB_WORKSPACE/$RPM_FILE" | cpio -idm --quiet
           readelf -h /tmp/rpmx/usr/bin/dual_path_smoke | grep -q "Machine:.*AArch64"
-          echo "Validering OK: ægte aarch64-RPM med launcher-indgang"
+          readelf -h /tmp/rpmx/usr/bin/skyggelund-sensor-check | grep -q "Machine:.*AArch64"
+          echo "Validering OK: ægte aarch64-RPM med launcher-indgang + sensor-check"
+
+      - name: qemu-selftest af aarch64 skyggelund-sensor-check (ingen hardware)
+        run: |
+          # Selftesten kører syntetiske scenarier (hvile/hældning/ryst/puls) og
+          # parser-tests — ingen sensord/evdev nødvendig; uden systembus fejler
+          # sensord-kilden pænt (graceful) og tæller som OK.
+          qemu-aarch64-static -L /opt/arm64-sysroot \
+            /tmp/rpmx/usr/bin/skyggelund-sensor-check --selftest 2>&1 | tee /tmp/qemu-selftest.log
+          grep -q "\[sensor-selftest\] OK" /tmp/qemu-selftest.log
 
       - name: Upload byggeartefakt (alle PRs/pushes)
         uses: actions/upload-artifact@v4

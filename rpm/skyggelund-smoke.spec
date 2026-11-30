@@ -8,9 +8,9 @@
 %define debug_package %{nil}
 
 Name:           skyggelund-smoke
-Version:        0.3.0
+Version:        0.4.0
 Release:        1
-Summary:        Dual-Path røgtest for Skyggelund Saga på Fastgrundr
+Summary:        Dual-Path røgtest + sensor-lag (accelerometer) for Skyggelund Saga på Fastgrundr
 License:        GPL-3.0-or-later
 URL:            https://github.com/storefyr/Fastgrundr
 Source0:        %{name}-%{version}.tar.gz
@@ -28,13 +28,18 @@ stabile software-sti (SDL_Surface + SDL_UpdateWindowSurface — wl_shm på
 Wayland) med et portrætvindue, dyb jordbrun baggrund og en bevægelig
 prototype-karakter ved stabilt 60 FPS.
 
+Indeholder også sensor-laget (sensors/) og CLI'en skyggelund-sensor-check:
+accelerometer-data fra sensord (system-D-Bus, i isoleret child-proces) eller
+evdev, i g-enheder, med generiske afledte mål (hældning, ryk, puls, rolighed)
+plus --selftest uden hardware.
+
 %prep
 %setup -q -n %{name}-%{version}
 
 %build
 # Inden i Sailfish SDK peger CC/CXX og PKG_CONFIG_PATH allerede på
 # aarch64-målet, så SDL2 (sdl2.pc) linkes korrekt uden ekstra toolchain-fil.
-cmake -S smoke/dual-path -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 
 %install
@@ -49,5 +54,6 @@ install -D -m 0644 packaging/skyggelund-smoke.svg \
 %files
 %license LICENSE
 %{_bindir}/dual_path_smoke
+%{_bindir}/skyggelund-sensor-check
 %{_datadir}/applications/skyggelund-smoke.desktop
 %{_datadir}/icons/hicolor/scalable/apps/skyggelund-smoke.svg

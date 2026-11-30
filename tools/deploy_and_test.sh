@@ -13,6 +13,7 @@
 #        - SIGSEGV (exit-kode 139 / "Segmentation fault")
 #        - bekræftelse af software-rendering (SDL_Surface / wl_shm)
 #        - loopback-sync mellem de to roller over 127.0.0.1
+#        - sensor-laget: syntetisk selftest + live accelerometer (sensord/evdev)
 #
 # Forudsætninger:
 #   - SSH-nøgleadgang til enheden (ingen password-prompt), eller sæt
@@ -41,6 +42,7 @@ RUN_TIMEOUT="${RUN_TIMEOUT:-30}"
 REMOTE_DIR="/tmp/skyggelund-smoke"
 REMOTE_RPM="$REMOTE_DIR/skyggelund-smoke.rpm"
 REMOTE_BIN="/usr/bin/dual_path_smoke"
+REMOTE_SENSOR="/usr/bin/skyggelund-sensor-check"
 REPORT="${REPORT:-rapport.txt}"
 LOCAL_LOG_DIR="${LOCAL_LOG_DIR:-logs}"
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10"
@@ -99,6 +101,18 @@ scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/run.log" "$LOCAL_LOG_DIR/run.log"
 scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/exit.kode" "$LOCAL_LOG_DIR/exit.kode"
 log OK "Rå log hentet: $LOCAL_LOG_DIR/run.log"
 
+# --- 3b. Sensor-check på enheden (selftest + live 10s, auto-kilde) --------------
+log INFO "Kører sensor-selftest og live sensor-kørsel på enheden ..."
+ssh $SSH_OPTS "$JOLLA_HOST" \
+    "'$REMOTE_SENSOR' --selftest > '$REMOTE_DIR/sensor-selftest.log' 2>&1; echo \\$? > '$REMOTE_DIR/sensor-selftest.exit'"
+ssh $SSH_OPTS "$JOLLA_HOST" \
+    "'$REMOTE_SENSOR' --source auto --duration 10 > '$REMOTE_DIR/sensor-run.log' 2>&1; echo \\$? > '$REMOTE_DIR/sensor-run.exit'"
+scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-selftest.log" "$LOCAL_LOG_DIR/sensor-selftest.log"
+scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-selftest.exit" "$LOCAL_LOG_DIR/sensor-selftest.exit"
+scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-run.log" "$LOCAL_LOG_DIR/sensor-run.log"
+scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-run.exit" "$LOCAL_LOG_DIR/sensor-run.exit"
+log OK "Sensor-logs hentet: $LOCAL_LOG_DIR/sensor-*.log"
+
 # --- 4. Analyse og rapport -------------------------------------------------------
 RUN_LOG="$LOCAL_LOG_DIR/run.log"
 EXIT_KODE=$(cat "$LOCAL_LOG_DIR/exit.kode")
@@ -108,14 +122,23 @@ software=$(grep -Ec "software-renderer OK|software-fallback|software-sti" "$RUN_
 fatal=$(grep -c "FATAL" "$RUN_LOG" || true)
 sigsegv_log=$(grep -ci "segmentation fault" "$RUN_LOG" || true)
 loopback=$(grep -c "loopback-sync\] OK" "$RUN_LOG" || true)
+SENSOR_ST_EXIT=$(cat "$LOCAL_LOG_DIR/sensor-selftest.exit" 2>/dev/null || echo "?")
+SENSOR_RUN_EXIT=$(cat "$LOCAL_LOG_DIR/sensor-run.exit" 2>/dev/null || echo "?")
+st_ok=$(grep -c "sensor-selftest\] OK" "$LOCAL_LOG_DIR/sensor-selftest.log" 2>/dev/null || true)
+s_kilde=$(grep -m1 "^\[sensor\]\[INFO\] kilde=" "$LOCAL_LOG_DIR/sensor-run.log" 2>/dev/null | sed -E 's/.*kilde=([a-z]+).*/\1/' || true)
+s_samples=$(grep -c "^\[accel\]" "$LOCAL_LOG_DIR/sensor-run.log" 2>/dev/null || true)
+s_mag=$(sed -n 's/.*gennemsnitlig_mag=\([0-9.]*\).*/\1/p' "$LOCAL_LOG_DIR/sensor-run.log" 2>/dev/null | tail -n 1)
 # Exit-kode 139 = 128+11 = SIGSEGV. 124/143 = timeout/SIGTERM = kørte stabilt indtil timeout.
 sigsegv_kode=0
 if [ "$EXIT_KODE" = "139" ]; then sigsegv_kode=1; fi
+sensor_sigsegv=0
+if [ "$SENSOR_ST_EXIT" = "139" ] || [ "$SENSOR_RUN_EXIT" = "139" ]; then sensor_sigsegv=1; fi
 
 # SDL/GPU/EGL-relaterede linjer medtages i rapporten som uddrag.
 gpu_linjer=$(grep -Ein "EGL|OpenGL|opengl|GPU|ACCELERATED|render-driver" "$RUN_LOG" || true)
 
-if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv_kode" -eq 0 ] && [ "$sigsegv_log" -eq 0 ] && [ "$loopback" -gt 0 ]; then
+if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv_kode" -eq 0 ] && [ "$sigsegv_log" -eq 0 ] && [ "$loopback" -gt 0 ] \
+   && [ "$st_ok" -gt 0 ] && [ "$sensor_sigsegv" -eq 0 ] && [ -n "$s_kilde" ] && [ "$s_samples" -ge 10 ]; then
     resultat="PASS"
 else
     resultat="FAIL"
@@ -135,11 +158,15 @@ fi
     if [ "$fatal" -eq 0 ]; then s3="ingen FATAL"; else s3="FATAL fundet ($fatal)"; fi
     if [ "$sigsegv_kode" -eq 0 ] && [ "$sigsegv_log" -eq 0 ]; then s4="nej"; else s4="JA — crash!"; fi
     if [ "$loopback" -gt 0 ]; then s5="OK"; else s5="FEJL"; fi
+    if [ "$st_ok" -gt 0 ] && [ "$sensor_sigsegv" -eq 0 ]; then s6="OK (exit=$SENSOR_ST_EXIT)"; else s6="FEJL (exit=$SENSOR_ST_EXIT)"; fi
+    if [ -n "$s_kilde" ] && [ "$s_samples" -ge 10 ] && [ "$sensor_sigsegv" -eq 0 ]; then s7="OK kilde=$s_kilde prøver=$s_samples mag=${s_mag:-?}g"; else s7="FEJL kilde=${s_kilde:-ingen} prøver=$s_samples"; fi
     echo "[1] Succesfuld opstart ............. $s1"
     echo "[2] Software-rendering bekræftet ... $s2   (SDL_Surface / wl_shm)"
     echo "[3] SDL/GPU/EGL-fejl ............... $s3"
     echo "[4] SIGSEGV ........................ $s4"
     echo "[5] Loopback-sync (2 roller, 127.0.0.1) $s5"
+    echo "[6] Sensor-selftest (syntetiske scenarier) $s6"
+    echo "[7] Live accelerometer fra hardware ... $s7"
     echo
     echo "--- SDL/GPU/EGL-linjer fra loggen (ACCELERATED NULL er forventet på en enhed uden GPU) ---"
     if [ -n "$gpu_linjer" ]; then

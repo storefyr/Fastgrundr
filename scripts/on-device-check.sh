@@ -5,7 +5,9 @@
 # Henter seneste release-RPM, installerer den, kører røgtesten RUN_SECS
 # sekunder, analyserer loggen og udskriver en kopier-venlig PASS/FAIL-rapport.
 # Rapport-punkter: opstart, software-rendering (wl_shm), SDL/GPU/EGL-fejl,
-# SIGSEGV og loopback-sync (to roller over 127.0.0.1 på samme enhed).
+# SIGSEGV, loopback-sync (to roller over 127.0.0.1 på samme enhed) samt
+# sensor-laget: [6] syntetisk selftest, [7] live accelerometer fra hardware
+# (sensord/evdev) med antal prøver og gennemsnitlig størrelse i g.
 #
 # ÉN kommandolinje i telefonens terminal (pipe-formen virker, fordi scriptet
 # re-exec'er sig selv med stdin fra /dev/tty, så devel-su stadig kan spørge
@@ -74,7 +76,7 @@ if [ -n "$WANT" ]; then
     echo "Ønsker version: ${WANT} (venter indtil den findes; prøver hver 12. sekund)"
 fi
 
-echo "[1/5] Henter release-info for ${REPO} ..."
+echo "[1/7] Henter release-info for ${REPO} ..."
 attempt=0
 URL=""
 while :; do
@@ -106,13 +108,13 @@ done
 NAME=${URL##*/}
 echo "Seneste RPM: ${NAME}"
 
-echo "[2/5] Downloader ${NAME} ..."
+echo "[2/7] Downloader ${NAME} ..."
 if ! fetch "$URL" "$TMP"; then
     echo "Fejl: download fejlede." >&2
     exit 1
 fi
 
-echo "[3/5] Installerer/opdaterer ${PKG} ..."
+echo "[3/7] Installerer/opdaterer ${PKG} ..."
 if command -v devel-su >/dev/null 2>&1; then
     rc=1
     attempt=0
@@ -137,7 +139,7 @@ else
     echo "Advarsel: devel-su ikke fundet — antager at pakken allerede er installeret." >&2
 fi
 
-echo "[4/5] Kører røgtesten ${RUN_SECS}s (NB: 'timeout' findes ikke på SFOS — baggrund + sleep + kill) ..."
+echo "[4/7] Kører røgtesten ${RUN_SECS}s (NB: 'timeout' findes ikke på SFOS — baggrund + sleep + kill) ..."
 "$BIN" > "$RUN_LOG" 2>&1 &
 PID=$!
 i=0
@@ -154,7 +156,28 @@ done
 wait "$PID" 2>/dev/null
 EXIT_KODE=$?
 
-echo "[5/5] Analyserer log ..."
+echo "[5/7] Kører sensor-selftest (syntetiske scenarier, ingen hardware nødvendig) ..."
+SENSOR_BIN="/usr/bin/skyggelund-sensor-check"
+SENSOR_ST_LOG="/tmp/skyggelund-sensor-selftest.log"
+SENSOR_RUN_LOG="/tmp/skyggelund-sensor-run.log"
+"$SENSOR_BIN" --selftest > "$SENSOR_ST_LOG" 2>&1
+SENSOR_ST_EXIT=$?
+
+echo "[6/7] Kører sensor live 8s (auto-kilde: sensord -> evdev) ..."
+"$SENSOR_BIN" --source auto --duration 8 > "$SENSOR_RUN_LOG" 2>&1 &
+SPID=$!
+i=0
+while [ "$i" -lt 12 ] && kill -0 "$SPID" 2>/dev/null; do
+    sleep 1
+    i=$((i + 1))
+done
+if kill -0 "$SPID" 2>/dev/null; then
+    kill "$SPID" 2>/dev/null
+fi
+wait "$SPID" 2>/dev/null
+SENSOR_RUN_EXIT=$?
+
+echo "[7/7] Analyserer log ..."
 opstart=$(grep -c "Dual-Path røgtest starter" "$RUN_LOG" 2>/dev/null || true)
 software=$(grep -Ec "software-renderer OK|software-fallback|software-sti" "$RUN_LOG" 2>/dev/null || true)
 fatal=$(grep -c "FATAL" "$RUN_LOG" 2>/dev/null || true)
@@ -162,7 +185,15 @@ sigsegv=$(grep -ci "segmentation fault" "$RUN_LOG" 2>/dev/null || true)
 loopback=$(grep -c "loopback-sync\] OK" "$RUN_LOG" 2>/dev/null || true)
 gpu_linjer=$(grep -Ein "EGL|OpenGL|opengl|GPU|ACCELERATED|render-driver" "$RUN_LOG" 2>/dev/null || true)
 
-if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ] && [ "$loopback" -gt 0 ]; then
+st_ok=$(grep -c "sensor-selftest\] OK" "$SENSOR_ST_LOG" 2>/dev/null || true)
+s_kilde=$(grep -m1 "^\[sensor\]\[INFO\] kilde=" "$SENSOR_RUN_LOG" 2>/dev/null | sed -E 's/.*kilde=([a-z]+).*/\1/' || true)
+s_samples=$(grep -c "^\[accel\]" "$SENSOR_RUN_LOG" 2>/dev/null || true)
+s_mag=$(sed -n 's/.*gennemsnitlig_mag=\([0-9.]*\).*/\1/p' "$SENSOR_RUN_LOG" 2>/dev/null | tail -n 1)
+s_uddrag=$(grep -E "^\[sensor\]|^\[accel\]" "$SENSOR_RUN_LOG" 2>/dev/null | head -n 4)
+
+if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ] && [ "$loopback" -gt 0 ] \
+   && [ "$st_ok" -gt 0 ] && [ "$SENSOR_ST_EXIT" != "139" ] \
+   && [ -n "$s_kilde" ] && [ "$s_samples" -ge 10 ] && [ "$SENSOR_RUN_EXIT" != "139" ]; then
     resultat="PASS"
 else
     resultat="FAIL"
@@ -173,6 +204,8 @@ if [ "$software" -gt 0 ]; then s2="OK"; else s2="FEJL"; fi
 if [ "$fatal" -eq 0 ]; then s3="ingen FATAL"; else s3="FATAL fundet ($fatal)"; fi
 if [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ]; then s4="nej (exit=$EXIT_KODE)"; else s4="JA — crash! (exit=$EXIT_KODE)"; fi
 if [ "$loopback" -gt 0 ]; then s5="OK"; else s5="FEJL"; fi
+if [ "$st_ok" -gt 0 ] && [ "$SENSOR_ST_EXIT" != "139" ]; then s6="OK (exit=$SENSOR_ST_EXIT)"; else s6="FEJL (exit=$SENSOR_ST_EXIT)"; fi
+if [ -n "$s_kilde" ] && [ "$s_samples" -ge 10 ] && [ "$SENSOR_RUN_EXIT" != "139" ]; then s7="OK kilde=$s_kilde prøver=$s_samples mag=${s_mag:-?}g"; else s7="FEJL kilde=${s_kilde:-ingen} prøver=$s_samples exit=$SENSOR_RUN_EXIT"; fi
 
 {
     echo "=============================================================="
@@ -188,6 +221,15 @@ if [ "$loopback" -gt 0 ]; then s5="OK"; else s5="FEJL"; fi
     echo "[3] SDL/GPU/EGL-fejl ............... $s3"
     echo "[4] SIGSEGV ........................ $s4"
     echo "[5] Loopback-sync (2 roller, 127.0.0.1) $s5"
+    echo "[6] Sensor-selftest (syntetiske scenarier) $s6"
+    echo "[7] Live accelerometer fra hardware ... $s7"
+    echo
+    echo "--- sensor-log (kilde + første prøver) ---"
+    if [ -n "$s_uddrag" ]; then
+        echo "$s_uddrag"
+    else
+        echo "(ingen)"
+    fi
     echo
     echo "--- SDL/GPU/EGL-linjer fra loggen (ACCELERATED NULL er forventet uden GPU) ---"
     if [ -n "$gpu_linjer" ]; then
@@ -206,5 +248,5 @@ echo "=== KOPIÉR FRA HER (kopiér ind i PR/issue) ==="
 cat "$RAPPORT"
 echo "=== KOPIÉR TIL HER ==="
 echo
-echo "Fuld log: $RUN_LOG — rapport gemt på enheden: $RAPPORT"
+echo "Fuld log: $RUN_LOG — sensor-logs: $SENSOR_ST_LOG / $SENSOR_RUN_LOG — rapport gemt på enheden: $RAPPORT"
 [ "$resultat" = "PASS" ]
