@@ -96,7 +96,7 @@ typedef int (*FnIterNext)(DBusMessageIter*);
 typedef void (*FnIterRecurse)(DBusMessageIter*, DBusMessageIter*);
 typedef int (*FnMsgType)(DBusMessage*);
 typedef const char* (*FnMsgMember)(DBusMessage*);
-typedef int (*FnBusAddMatch)(DBusConnection*, const char*, DBusError*);
+typedef void (*FnBusAddMatch)(DBusConnection*, const char*, DBusError*);  // dbus_bus_add_match returnerer void
 typedef unsigned int (*FnAddFilter)(DBusConnection*, void*, void*, void*);
 typedef int (*FnReadWriteDispatch)(DBusConnection*, int);
 typedef void (*FnConnUnref)(DBusConnection*);
@@ -195,6 +195,100 @@ std::string attrOf(const std::string& tag, const char* attr) {
     const size_t e = tag.find('"', b);
     if (e == std::string::npos) return "";
     return tag.substr(b, e - b);
+}
+
+// Metodekald med (string, int64) — f.eks. sensord requestSensor(id, pid) "sx".
+DBusMessage* callStrInt64(const DbusApi& a, DBusConnection* conn, const char* dest,
+                          const char* path, const char* iface, const char* method,
+                          const char* strArg, long long intArg) {
+    DBusMessage* m = a.new_method_call(dest, path, iface, method);
+    if (!m) return nullptr;
+    DBusMessageIter it;
+    if (!a.iter_init_append(m, &it)) { a.msg_unref(m); return nullptr; }
+    const char* s = strArg;
+    if (!a.iter_append_basic(&it, kTypeString, &s)) { a.msg_unref(m); return nullptr; }
+    long long v = intArg;
+    if (!a.iter_append_basic(&it, kTypeInt64, &v)) { a.msg_unref(m); return nullptr; }
+    DBusError err;
+    a.error_init(&err);
+    DBusMessage* r = a.send_reply_block(conn, m, 5000, &err);
+    if (a.error_is_set(&err)) {
+        clog("WARN", std::string("D-Bus fejl ved ") + method + ": " +
+                         (err.message ? err.message : "?"));
+        a.error_free(&err);
+        a.msg_unref(m);
+        return nullptr;
+    }
+    a.msg_unref(m);
+    return r;
+}
+
+// Læs første int-argument af et reply (f.eks. session-id fra requestSensor).
+bool replyInt(const DbusApi& a, DBusMessage* r, int& out) {
+    if (!r) return false;
+    DBusMessageIter it;
+    if (!a.msg_iter_init(r, &it)) return false;
+    const int t = a.iter_arg_type(&it);
+    if (t == kTypeInt32) {
+        a.iter_get_basic(&it, &out);
+        return true;
+    }
+    if (t == kTypeInt64) {
+        long long v = 0;
+        a.iter_get_basic(&it, &v);
+        out = static_cast<int>(v);
+        return true;
+    }
+    return false;
+}
+
+// Kort sammenfatning af Introspect-XML: metoder/signaler/properties med signaturer.
+std::string summarizeXml(const std::string& xml) {
+    std::string out;
+    size_t pos = 0;
+    std::string curIface;
+    const auto addTag = [&](const std::string& tag, const std::string& kind) {
+        std::string name = attrOf(tag, "name");
+        if (name.empty()) return;
+        if (!out.empty()) out += ", ";
+        out += kind + ":" + name;
+        if (kind == "method" || kind == "signal") {
+            // saml arg-typer indtil lukketaget
+            std::string sig;
+            size_t p = xml.find(tag, pos);
+            (void)p;
+        }
+    };
+    while (pos < xml.size()) {
+        const size_t itag = xml.find("<interface ", pos);
+        const size_t stag = xml.find("<signal ", pos);
+        const size_t mtag = xml.find("<method ", pos);
+        const size_t ptag = xml.find("<property ", pos);
+        size_t next = xml.size();
+        char kind = 0;
+        if (itag != std::string::npos) { next = itag; kind = 'i'; }
+        if (stag != std::string::npos && stag < next) { next = stag; kind = 's'; }
+        if (mtag != std::string::npos && mtag < next) { next = mtag; kind = 'm'; }
+        if (ptag != std::string::npos && ptag < next) { next = ptag; kind = 'p'; }
+        if (kind == 0) break;
+        const size_t tagEnd = xml.find('>', next);
+        if (tagEnd == std::string::npos) break;
+        const std::string tag = xml.substr(next, tagEnd - next + 1);
+        if (kind == 'i') {
+            curIface = attrOf(tag, "name");
+            if (!out.empty()) out += " | ";
+            out += "[" + curIface + "] ";
+        } else if (kind == 's') {
+            addTag(tag, "signal");
+        } else if (kind == 'm') {
+            addTag(tag, "method");
+        } else if (kind == 'p') {
+            addTag(tag, "prop");
+        }
+        pos = tagEnd + 1;
+    }
+    if (out.size() > 1500) out = out.substr(0, 1500) + "...";
+    return out;
 }
 
 // Metodekald uden argumenter eller med én string; returnerer reply (eller null).
@@ -422,10 +516,16 @@ int filterCb(DBusConnection*, DBusMessage* msg, void* user) {
     double vals[8] = {0};
     const int n = extractDoubles(c->api, &it, vals, 8, 0);
     if (n < 3) return 0;
-    const int ix = c->idxX >= 0 && c->idxX < n ? c->idxX : 0;
-    const int iy = c->idxY >= 0 && c->idxY < n ? c->idxY : 1;
-    const int iz = c->idxZ >= 0 && c->idxZ < n ? c->idxZ : 2;
-    const double x = vals[ix], y = vals[iy], z = vals[iz];
+    // heuristik: hvis første double ligner et timestamp (µs/ns, meget stort) og
+    // de næste tre ligner accelerometer-værdier, så spring timestamp over
+    int base = 0;
+    if (n >= 4 && vals[0] > 1.0e6 && std::fabs(vals[1]) < 100.0 && std::fabs(vals[2]) < 100.0 &&
+        std::fabs(vals[3]) < 100.0)
+        base = 1;
+    const int jx = c->idxX >= 0 && c->idxX < n ? c->idxX : base;
+    const int jy = c->idxY >= 0 && c->idxY < n ? c->idxY : base + 1;
+    const int jz = c->idxZ >= 0 && c->idxZ < n ? c->idxZ : base + 2;
+    const double x = vals[jx], y = vals[jy], z = vals[jz];
     const double mag = std::sqrt(x * x + y * y + z * z);
     if (!c->scaler.calibrated()) {
         c->scaler.add(mag);
@@ -577,14 +677,17 @@ int sensordChildMain(int fd) {
         clog("INFO", "loadPlugin(" + p + ") -> " + (ok ? "true" : "false/fejl"));
         if (ok) break;
     }
+    clog("INFO", "manager-API: " + summarizeXml(managerXml));
+    // sensorfw: requestSensor(id, pid) har signatur "sx" og returnerer session-id (int)
     {
-        bool ok = false;
-        if (DBusMessage* r = call(a, conn, service.c_str(), manager.c_str(),
-                                  kManagerIface.c_str(), "requestSensor", sensorId.c_str())) {
-            replyBool(a, r, ok);
+        int session = -1;
+        if (DBusMessage* r = callStrInt64(a, conn, service.c_str(), manager.c_str(),
+                                          kManagerIface.c_str(), "requestSensor",
+                                          sensorId.c_str(), static_cast<long long>(::getpid()))) {
+            replyInt(a, r, session);
             a.msg_unref(r);
         }
-        clog("INFO", "requestSensor(" + sensorId + ") -> " + (ok ? "true" : "false/void"));
+        clog("INFO", "requestSensor(" + sensorId + ", pid) -> session=" + std::to_string(session));
     }
 
     std::string xml;
@@ -593,6 +696,7 @@ int sensordChildMain(int fd) {
         replyString(a, r, xml);
         a.msg_unref(r);
     }
+    clog("INFO", "sensor-API: " + summarizeXml(xml));
     std::string startIface;
     const SignalInfo sig = pickSignal(xml, startIface);
 
@@ -603,13 +707,18 @@ int sensordChildMain(int fd) {
     const std::string rule = std::string("type='signal',path='") + sensorPath +
                              "',interface='" + sig.iface + "',member='" + sig.member + "'";
     a.error_init(&err);
-    if (!a.bus_add_match(conn, rule.c_str(), &err) || a.error_is_set(&err)) {
-        clog("WARN", "add_match fejlede — prøver bredere match");
+    a.bus_add_match(conn, rule.c_str(), &err);  // void — fejl står i err
+    if (a.error_is_set(&err)) {
+        clog("WARN", std::string("add_match('") + rule + "') fejlede: " +
+                         (err.message ? err.message : "?") + " — prøver bredere match");
         a.error_free(&err);
         a.error_init(&err);
         const std::string broad = std::string("type='signal',path='") + sensorPath + "'";
         a.bus_add_match(conn, broad.c_str(), &err);
-        if (a.error_is_set(&err)) a.error_free(&err);
+        if (a.error_is_set(&err)) {
+            clog("WARN", std::string("bred add_match fejlede: ") + (err.message ? err.message : "?"));
+            a.error_free(&err);
+        }
     } else {
         a.error_free(&err);
     }
