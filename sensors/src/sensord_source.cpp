@@ -751,8 +751,8 @@ int sensordChildMain(int fd) {
     }
     clog("INFO", "manager-API: " + summarizeXml(managerXml));
     // sensorfw: requestSensor(id, pid) har signatur "sx" og returnerer session-id (int)
+    int session = -1;
     {
-        int session = -1;
         if (DBusMessage* r = callStrInt64(a, conn, service.c_str(), manager.c_str(),
                                           kManagerIface.c_str(), "requestSensor",
                                           sensorId.c_str(), static_cast<long long>(::getpid()))) {
