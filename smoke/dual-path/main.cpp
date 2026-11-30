@@ -376,20 +376,27 @@ int main(int /*argc*/, char** /*argv*/) {
         SDL_FillRect(surface, &charRect, SDL_MapRGB(surface->format, kCharR, kCharG, kCharB));
 #ifdef SKYGGELUND_HAS_SENSORS
         if (compassOn && fusion.frame().headingValid) {
-            // Kompasskive (mørk, rund kant via firkanter) + to nåle:
-            // orange = rå nordretning, cyan = stabiliseret nordretning
+            // Kompasskive (mørk) + to nåle. NB: nålene viser MAGNETISK nord
+            // (ikke justeret for misvisning — det kan spillet lægge til).
             SDL_Rect disc{kCompassCx - kCompassR, kCompassCy - kCompassR, kCompassR * 2,
                           kCompassR * 2};
             SDL_FillRect(surface, &disc,
                          SDL_MapRGB(surface->format, 38, 26, 18));
-            drawNeedle(surface, fusion.frame().mag.headingDeg, kCompassR - 12, 10,
-                       kRawNeedleR, kRawNeedleG, kRawNeedleB);
-            // Stabiliseret nål: ved næsten-lodret telefon (|pitch| ≥ 75°) er
-            // kompas ustabilt — så falder den tilbage til rå retning.
-            const double stabHeading = fusion.frame().headingTiltValid
-                                            ? fusion.frame().headingDeg
-                                            : fusion.frame().mag.headingDeg;
-            drawNeedle(surface, stabHeading, kCompassR - 34, 7,
+            // Rå nål (orange) er kun gyldig når telefonen ligger flad — ellers
+            // tegnes kun en prik (planen x-y står lodret og giver ingen mening).
+            const bool flat = std::fabs(fusion.frame().pitchDeg) < 25.0 &&
+                              std::fabs(fusion.frame().rollDeg) < 25.0;
+            if (flat) {
+                drawNeedle(surface, fusion.frame().mag.headingDeg, kCompassR - 12, 10,
+                           kRawNeedleR, kRawNeedleG, kRawNeedleB);
+            } else {
+                SDL_Rect dot{kCompassCx - 5, kCompassCy + kCompassR - 16, 10, 10};
+                SDL_FillRect(surface, &dot,
+                             SDL_MapRGB(surface->format, kRawNeedleR, kRawNeedleG, kRawNeedleB));
+            }
+            // Stabiliseret nål (cyan): tilt-kompenseret; fryser sidste gyldige
+            // retning når telefonen står næsten lodret (headingTiltValid=false).
+            drawNeedle(surface, fusion.frame().headingDeg, kCompassR - 34, 7,
                        kStabNeedleR, kStabNeedleG, kStabNeedleB);
             SDL_Rect hub{kCompassCx - 6, kCompassCy - 6, 12, 12};
             SDL_FillRect(surface, &hub, SDL_MapRGB(surface->format, 220, 220, 210));
@@ -397,7 +404,11 @@ int main(int /*argc*/, char** /*argv*/) {
             if (now - lastCompassLog >= 2.0) {
                 lastCompassLog = now;
                 log("INFO", "[kompas] raa=" + std::to_string(fusion.frame().mag.headingDeg) +
-                                " stabil=" + std::to_string(fusion.frame().headingDeg));
+                                " stabil=" + std::to_string(fusion.frame().headingDeg) +
+                                " roll=" + std::to_string(fusion.frame().rollDeg) +
+                                " pitch=" + std::to_string(fusion.frame().pitchDeg) +
+                                (flat ? " (flad: raa gyldig)" : " (ikke flad: raa ugyldig)") +
+                                " [magnetisk nord]");
             }
         }
 #endif
