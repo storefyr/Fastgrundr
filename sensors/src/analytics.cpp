@@ -366,16 +366,15 @@ void SensorFusion::pushMag(const MagSample& s) {
     // Tilt-kompensation med aktuel tyngdekrafts-EMA fra accel-analytikken.
     f_.mag = magAn_.push(s, f_.accel.gx, f_.accel.gy, f_.accel.gz);
     haveMag_ = true;
-    // Tilt-kompenseret heading opdateres ved ALLE orienteringer (også oprejst
-    // telefon) — den må aldrig fryses, ellers "følger nålen med telefonen" i stedet
-    // for at blive hængende i verdensretningen. Kun hvis tyngdekraften er ~0
-    // (frit fald) er kompensationen ugyldig.
+    // Nål vises så snart mag flyder (headingValid = haveMag_). Tilt-kompensation
+    // bruges når accel giver en gyldig tyngdekraft — ellers rå heading; skiftet er
+    // glat. Heading opdateres ved ALLE orienteringer og fryses aldrig.
     const double gmag = std::sqrt(f_.accel.gx * f_.accel.gx + f_.accel.gy * f_.accel.gy +
                                  f_.accel.gz * f_.accel.gz);
     f_.headingTiltValid = haveAccel_ && gmag > 1e-6;
-    if (f_.headingTiltValid) {
-        f_.headingValid = true;
-        const double raw = f_.mag.headingTiltDeg;
+    f_.headingValid = true;
+    {
+        const double raw = f_.headingTiltValid ? f_.mag.headingTiltDeg : f_.mag.headingDeg;
         double dt = s.t - lastMagT_;
         if (dt < 1e-4) dt = 1e-4;
         if (dt > 0.5) dt = 0.5;
