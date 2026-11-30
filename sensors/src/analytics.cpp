@@ -237,8 +237,11 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
     f.y = s.y;
     f.z = s.z;
     f.mag = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z);
-    // rå atan2(y, x) + konfigurerbar aksekonvention; normaliseret til [0, 360)
-    double h = std::atan2(s.y, s.x) * kRad2Deg + cfg_.headingOffsetDeg;
+    // Nål-konvention (kompasnål der viser nord på skærmen): vinkel fra skærmens
+    // top (+y) med uret = atan2(-x, y) — IKKE atan2(y, x) (feltets vinkel fra x-aksen,
+    // som er 90° forskudt). Ved flad telefon peger nålen op når toppen peger mod nord.
+    // + konfigurerbar aksekonvention; normaliseret til [0, 360)
+    double h = std::atan2(-s.x, s.y) * kRad2Deg + cfg_.headingOffsetDeg;
     h = std::fmod(h + 360.0, 360.0);
     f.headingDeg = h;
     // Tilt-kompenseret heading: hvis tyngdekraftsvektor er givet (fra accel),
@@ -251,7 +254,8 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
         const double cp = std::cos(pitch), sp = std::sin(pitch);
         const double xh = s.x * cp + s.y * sr * sp + s.z * cr * sp;
         const double yh = s.y * cr - s.z * sr;
-        double ht = std::atan2(yh, xh) * kRad2Deg + cfg_.headingOffsetDeg;
+        // samme nål-konvention på de tilt-kompenserede vandrette komponenter
+        double ht = std::atan2(-xh, yh) * kRad2Deg + cfg_.headingOffsetDeg;
         f.headingTiltDeg = std::fmod(ht + 360.0, 360.0);
     } else {
         f.headingTiltDeg = f.headingDeg;
@@ -371,7 +375,7 @@ void SensorFusion::pushMag(const MagSample& s) {
             hSin_ = std::sin(rad);
             hCos_ = std::cos(rad);
         }
-        f_.headingDeg = std::atan2(hSin_, hCos_) * kRad2Deg;
+        f_.headingDeg = std::fmod(std::atan2(hSin_, hCos_) * kRad2Deg + 360.0, 360.0);
     }
 }
 

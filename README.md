@@ -129,7 +129,7 @@ rækkefølgen `rawxyz`, `xyz`, …) så **iio**, plus **file** til replay.
 `MagAnalytics::push()` → `MagFrame` giver samme slags generiske afledte mål:
 
 - **Feltstyrke**: `mag` (|m|), `smooth` (EMA-udjævnet), `jerk` (|d mag/dt|)
-- **Kompas/orientering**: `headingDeg` = rå `atan2(y, x)` + `Config::headingOffsetDeg`
+- **Kompas/orientering**: `headingDeg` = nål-konvention `atan2(-x, y)` + `Config::headingOffsetDeg` (vinkel fra skærm-top med uret; 0 = nord når toppen peger mod nord)
   (normaliseret til [0,360)) for en fladt liggende enhed; `headingTiltDeg` = tilt-
   kompenseret heading via `MagAnalytics::push(s, gx, gy, gz)` med tyngdekraftsvektoren
   fra `AccelAnalytics::Frame` — stabil ved alle vinkler. `headingOffsetDeg` er enhedens

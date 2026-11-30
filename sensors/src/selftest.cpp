@@ -350,7 +350,7 @@ bool scenarioMagRest() {
     for (int i = 0; i < 150; ++i) v.push_back({i / 50.0, 0.0, 30.0, 40.0});  // |m| = 50
     MagFrame f;
     for (const MagSample& s : v) f = an.push(s);
-    const bool ok = approx(f.mag, 50.0, 0.5) && approx(f.headingDeg, 90.0, 2.0) &&
+    const bool ok = approx(f.mag, 50.0, 0.5) && approx(f.headingDeg, 0.0, 2.0) &&  // nål-konv.: atan2(-x,y)
                     f.bpm == 0.0 && f.calm > 0.9 && f.distCount == 0;
     char m[220];
     std::snprintf(m, sizeof m,
@@ -367,7 +367,7 @@ bool scenarioMagHeading() {
     for (int i = 100; i < 200; ++i) v.push_back({i / 50.0, 0.0, -50.0, 0.0});  // heading -> -90
     MagFrame f;
     for (const MagSample& s : v) f = an.push(s);
-    const bool ok = approx(f.headingDeg, 270.0, 3.0) && approx(f.mag, 50.0, 0.5);  // [0,360) nu
+    const bool ok = approx(f.headingDeg, 180.0, 3.0) && approx(f.mag, 50.0, 0.5);  // nål-konv. atan2(-x,y), [0,360)
     char m[200];
     std::snprintf(m, sizeof m, "scenarie=mag-retning %s heading=%.1f mag=%.2f",
                   ok ? "OK" : "FAIL", f.headingDeg, f.mag);
@@ -467,7 +467,9 @@ bool scenarioMagHeadingTilt() {
     const double gx = 0.0, gy = -std::sin(phi), gz = std::cos(phi);
     MagFrame f;
     for (int i = 0; i < 150; ++i) f = an.push({i / 50.0, mx, my, mz}, gx, gy, gz);
-    const double expect = std::atan2(By, Bx) * 180.0 / 3.14159265358979323846;
+    // nål-konvention: atan2(-xh, yh); her Xh=Bx, Yh=By → forventet atan2(-Bx, By) i [0,360)
+    const double expect =
+        std::fmod(std::atan2(-Bx, By) * 180.0 / 3.14159265358979323846 + 360.0, 360.0);
     const bool ok = approx(f.headingTiltDeg, expect, 2.0) &&
                     std::fabs(f.headingDeg - expect) > 2.0;
     char m[220];
@@ -493,7 +495,8 @@ bool scenarioFusion() {
         fus.pushMag({t, mx, my, mz});
     }
     const auto& f = fus.frame();
-    const double expect = std::atan2(By, Bx) * 180.0 / 3.14159265358979323846;
+    const double expect =
+        std::fmod(std::atan2(-Bx, By) * 180.0 / 3.14159265358979323846 + 360.0, 360.0);
     const bool ok = f.headingValid && approx(f.headingDeg, expect, 2.0) &&
                     approx(f.accelRaw.z, std::cos(phi), 1e-9) &&
                     approx(f.magRaw.y, my, 1e-9) &&
