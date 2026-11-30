@@ -65,7 +65,8 @@ struct DBusMessageIter {
     void* pad3;
 };
 
-constexpr int kBusSystem = 0;
+// DBusBusType: DBUS_BUS_SESSION = 0, DBUS_BUS_SYSTEM = 1, DBUS_BUS_STARTER = 2
+constexpr int kBusSystem = 1;
 constexpr int kMsgSignal = 4;
 constexpr int kTypeDouble = 'd';
 constexpr int kTypeInt32 = 'i';
@@ -506,12 +507,12 @@ int sensordChildMain(int fd) {
             replyStringArray(a, r, names);
             a.msg_unref(r);
         }
-        clog("INFO", "bus-navne med 'sensor': " +
+        clog("INFO", "ListNames: " + std::to_string(names.size()) + " navne totalt; med 'sensor': " +
                          [&] {
                              std::vector<std::string> hits;
                              for (const std::string& n : names)
                                  if (containsNoCase(n, "sensor")) hits.push_back(n);
-                             return join(hits, ", ");
+                             return hits.empty() ? std::string("(ingen)") : join(hits, ", ");
                          }());
         std::string best;
         for (const std::string& n : names) {
