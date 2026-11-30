@@ -244,19 +244,33 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
     double h = std::atan2(-s.x, s.y) * kRad2Deg + cfg_.headingOffsetDeg;
     h = std::fmod(h + 360.0, 360.0);
     f.headingDeg = h;
-    // Tilt-kompenseret heading: hvis tyngdekraftsvektor er givet (fra accel),
-    // projiceres magnetfeltet ned i vandret plan før atan2 — stabil uanset vinkel.
+    // Tilt-kompenseret heading via vektor-projektion (robust ved ALLE vinkler,
+    // ingen to-vinkel-gimbal): op = g/|g| (accel måler reaktion = op); magnetisk
+    // nord = m projiceret væk fra op; øst = nord × op; skærm-top antages sensor +y
+    // (konstant pr. enhed — resten klares af headingOffsetDeg). Nål-vinklen måles
+    // på skærmen fra top med uret: atan2(top·øst, top·nord).
     const double gmag = std::sqrt(gx * gx + gy * gy + gz * gz);
     if (gmag > 1e-6) {
-        const double roll = std::atan2(gy, gz);
-        const double pitch = std::atan2(-gx, std::sqrt(gy * gy + gz * gz));
-        const double cr = std::cos(roll), sr = std::sin(roll);
-        const double cp = std::cos(pitch), sp = std::sin(pitch);
-        const double xh = s.x * cp + s.y * sr * sp + s.z * cr * sp;
-        const double yh = s.y * cr - s.z * sr;
-        // samme nål-konvention på de tilt-kompenserede vandrette komponenter
-        double ht = std::atan2(-xh, yh) * kRad2Deg + cfg_.headingOffsetDeg;
-        f.headingTiltDeg = std::fmod(ht + 360.0, 360.0);
+        const double ux = gx / gmag, uy = gy / gmag, uz = gz / gmag;
+        const double mdotu = s.x * ux + s.y * uy + s.z * uz;
+        double nx = s.x - mdotu * ux, ny = s.y - mdotu * uy, nz = s.z - mdotu * uz;
+        const double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+        // top (0,1,0) projiceret væk fra op:
+        const double tdotu = uy;
+        double tx = -tdotu * ux, ty = 1.0 - tdotu * uy, tz = -tdotu * uz;
+        const double tl = std::sqrt(tx * tx + ty * ty + tz * tz);
+        if (nl > 1e-9 && tl > 1e-9) {
+            nx /= nl; ny /= nl; nz /= nl;
+            // øst = nord × op
+            const double ex = ny * uz - nz * uy, ey = nz * ux - nx * uz, ez = nx * uy - ny * ux;
+            tx /= tl; ty /= tl; tz /= tl;
+            double ht = std::atan2(tx * ex + ty * ey + tz * ez, tx * nx + ty * ny + tz * nz) *
+                            kRad2Deg +
+                        cfg_.headingOffsetDeg;
+            f.headingTiltDeg = std::fmod(ht + 360.0, 360.0);
+        } else {
+            f.headingTiltDeg = f.headingDeg;  // degenereret (felt lodret / top langs op)
+        }
     } else {
         f.headingTiltDeg = f.headingDeg;
     }
