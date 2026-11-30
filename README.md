@@ -127,10 +127,13 @@ rækkefølgen `rawxyz`, `xyz`, …) så **iio**, plus **file** til replay.
 `MagAnalytics::push()` → `MagFrame` giver samme slags generiske afledte mål:
 
 - **Feltstyrke**: `mag` (|m|), `smooth` (EMA-udjævnet), `jerk` (|d mag/dt|)
-- **Kompas/orientering**: `headingDeg` = rå `atan2(y, x)` i grader for en fladt liggende
-  enhed; `headingTiltDeg` = tilt-kompenseret heading via `MagAnalytics::push(s, gx, gy, gz)`
-  med tyngdekraftsvektoren fra `AccelAnalytics::Frame` — stabil uanset hvordan enheden
-  vinkles i rummet. Hvad der er "nord" bestemmer spillet selv
+- **Kompas/orientering**: `headingDeg` = rå `atan2(y, x)` + `Config::headingOffsetDeg`
+  (normaliseret til [0,360)) for en fladt liggende enhed; `headingTiltDeg` = tilt-
+  kompenseret heading via `MagAnalytics::push(s, gx, gy, gz)` med tyngdekraftsvektoren
+  fra `AccelAnalytics::Frame` — stabil ved alle vinkler. `headingOffsetDeg` er enhedens
+  aksekalibrering (på Jolla Phone 2026 målt til 270°; kalibrér ved at pege toppen mod
+  magnetisk nord og sætte offset = -heading). Hvad der endeligt er "nord" (misvisning,
+  spillets greb-vinkel) bestemmer spillet selv
 - **Forstyrrelser** (metal i nærheden): `distPeak`/`distCount` over et 0.6 s vindue
 - **Rytmisk puls**: `bpm`/`bpmConf` (48–150 slag/min via autokorrelation, samme algoritme som accel)
 - **Rolighed**: `calm` (0..1 ud fra relativ varians af feltstyrken)

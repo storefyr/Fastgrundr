@@ -298,10 +298,13 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef SKYGGELUND_HAS_SENSORS
     std::unique_ptr<skyggelund::sensors::IAccelSource> accelSrc;
     std::unique_ptr<skyggelund::sensors::IMagSource> magSrc;
-    // På Jolla Phone 2026 (sensord) er aksekonventionen drejet 180° ift. skærmen,
-    // så rå atan2(y,x) peger mod syd når telefonens top peger mod nord — offset 180.
+    // På Jolla Phone 2026 (sensord) er aksekonventionen drejet ift. skærmen.
+    // Kalibrering on-device (top pegende mod magnetisk nord, flad telefon):
+    // offset = -heading. Målt 2026-11-30: rå gav 270 (vest) med offset 180 → 270.
+    // NB: absolut retning er enheds-kalibrering — spillet (Skyggelund-Saga) kan
+    // sætte sin egen værdi eller lave en 8-tals-kalibrering.
     skyggelund::sensors::SensorFusion::Config fusionCfg;
-    fusionCfg.headingOffsetDeg = 180.0;
+    fusionCfg.headingOffsetDeg = 270.0;
     skyggelund::sensors::SensorFusion fusion(fusionCfg);
     if (auto a = skyggelund::sensors::makeAutoSource()) {
         if (a->open()) {
