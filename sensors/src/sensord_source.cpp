@@ -233,6 +233,33 @@ bool replyString(const DbusApi& a, DBusMessage* r, std::string& out) {
     return s != nullptr;
 }
 
+// Læs et string-array-argument (f.eks. ListNames -> "as").
+void replyStringArray(const DbusApi& a, DBusMessage* r, std::vector<std::string>& out) {
+    if (!r) return;
+    DBusMessageIter it;
+    if (!a.msg_iter_init(r, &it)) return;
+    if (a.iter_arg_type(&it) != kTypeArray) return;
+    DBusMessageIter arr;
+    a.iter_recurse(&it, &arr);
+    while (a.iter_arg_type(&arr) != 0) {
+        if (a.iter_arg_type(&arr) == kTypeString) {
+            char* s = nullptr;
+            a.iter_get_basic(&arr, &s);
+            if (s) out.push_back(s);
+        }
+        if (!a.iter_next(&arr)) break;
+    }
+}
+
+std::string join(const std::vector<std::string>& v, const char* sep) {
+    std::string r;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i) r += sep;
+        r += v[i];
+    }
+    return r;
+}
+
 // Læs første boolean-argument af et reply.
 bool replyBool(const DbusApi& a, DBusMessage* r, bool& out) {
     if (!r) return false;
@@ -366,6 +393,7 @@ struct ChildCtx {
     int fd = -1;
     std::string member;
     int idxX = -1, idxY = -1, idxZ = -1;
+    long long received = 0;
     detail::AutoScaler scaler;
     std::vector<std::string> pending;  // buffres indtil autokalibrering er klar
 };
@@ -425,6 +453,7 @@ int filterCb(DBusConnection*, DBusMessage* msg, void* user) {
     }
     const double s = c->scaler.scale();
     writeLine(c->fd, nowSec(), x * s, y * s, z * s);
+    ++c->received;
     return 0;
 }
 
@@ -433,12 +462,18 @@ int sensordChildMain(int fd) {
     ::signal(SIGTERM, onStopSignal);
     ::signal(SIGINT, onStopSignal);
 
-    void* h = ::dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
-    if (!h) h = ::dlopen("libdbus-1.so", RTLD_NOW | RTLD_LOCAL);
+    void* h = nullptr;
+    const char* kLibCandidates[] = {"libdbus-1.so.3", "/usr/lib64/libdbus-1.so.3",
+                                    "/usr/lib/libdbus-1.so.3", "libdbus-1.so"};
+    for (const char* c : kLibCandidates) {
+        h = ::dlopen(c, RTLD_NOW | RTLD_LOCAL);
+        if (h) break;
+    }
     if (!h) {
         clog("WARN", std::string("libdbus ikke fundet: ") + ::dlerror());
         return 3;
     }
+    clog("INFO", "libdbus indlæst");
     DbusApi a;
     if (!loadApi(h, a)) {
         clog("WARN", "libdbus-1.so.3 manglede symboler — sensord ikke brugbar her");
@@ -455,30 +490,104 @@ int sensordChildMain(int fd) {
     }
     a.set_exit_on_disconnect(conn, 0);
 
-    const char* kService = "com.nokia.SensorService";
-    const char* kManager = "/SensorManager";
-    const char* kManagerIface = "local.SensorManager";
-    const char* kSensorPath = "/SensorManager/accelerometer";
-
+    // 1) Find sensor-service på systembussen: prøv det kendte navn først,
+    //    ellers ListNames og vælg et navn der indeholder "sensor".
+    std::string service = "com.nokia.SensorService";
     bool owned = false;
     if (DBusMessage* r = call(a, conn, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                              "org.freedesktop.DBus", "NameHasOwner", kService)) {
+                              "org.freedesktop.DBus", "NameHasOwner", service.c_str())) {
         replyBool(a, r, owned);
         a.msg_unref(r);
     }
     if (!owned) {
-        clog("WARN", "com.nokia.SensorService kører ikke på systembussen");
-        a.conn_unref(conn);
-        return 5;
+        std::vector<std::string> names;
+        if (DBusMessage* r = call(a, conn, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                  "org.freedesktop.DBus", "ListNames", nullptr)) {
+            replyStringArray(a, r, names);
+            a.msg_unref(r);
+        }
+        clog("INFO", "bus-navne med 'sensor': " +
+                         [&] {
+                             std::vector<std::string> hits;
+                             for (const std::string& n : names)
+                                 if (containsNoCase(n, "sensor")) hits.push_back(n);
+                             return join(hits, ", ");
+                         }());
+        std::string best;
+        for (const std::string& n : names) {
+            if (!containsNoCase(n, "sensor")) continue;
+            if (best.empty() || (containsNoCase(n, "nokia") && !containsNoCase(best, "nokia")))
+                best = n;
+        }
+        if (best.empty()) {
+            clog("WARN", "ingen sensor-service fundet på systembussen");
+            a.conn_unref(conn);
+            return 5;
+        }
+        service = best;
+    }
+    clog("INFO", "service=" + service + (owned ? " (kendt navn OK)" : " (fundet via ListNames)"));
+
+    // 2) Find manager-objekt + accelerometer-node via Introspect.
+    std::string manager = "/SensorManager";
+    std::string managerXml;
+    const char* kManagers[] = {"/SensorManager", "/"};
+    for (const char* m : kManagers) {
+        std::string x;
+        if (DBusMessage* r = call(a, conn, service.c_str(), m,
+                                  "org.freedesktop.DBus.Introspectable", "Introspect", nullptr)) {
+            replyString(a, r, x);
+            a.msg_unref(r);
+        }
+        if (!x.empty()) {
+            manager = m;
+            managerXml = x;
+            break;
+        }
+    }
+    std::string sensorId = "accelerometer";
+    {
+        size_t p = 0;
+        while ((p = managerXml.find("<node name=\"", p)) != std::string::npos) {
+            const size_t b = p + 12;
+            const size_t e = managerXml.find('"', b);
+            if (e == std::string::npos) break;
+            const std::string node = managerXml.substr(b, e - b);
+            if (containsNoCase(node, "accel")) {
+                sensorId = node;
+                break;
+            }
+            p = e + 1;
+        }
+    }
+    const std::string sensorPath = manager + (manager == "/" ? "" : "/") + sensorId;
+    clog("INFO", "manager=" + manager + " sensorId=" + sensorId + " path=" + sensorPath);
+
+    // 3) loadPlugin/requestSensor — fejl her er ikke fatale (auto-load).
+    const std::string kManagerIface = "local.SensorManager";
+    const std::vector<std::string> plugins = {sensorId, sensorId + "adaptor", sensorId + "sensor"};
+    for (const std::string& p : plugins) {
+        bool ok = false;
+        if (DBusMessage* r = call(a, conn, service.c_str(), manager.c_str(),
+                                  kManagerIface.c_str(), "loadPlugin", p.c_str())) {
+            replyBool(a, r, ok);
+            a.msg_unref(r);
+        }
+        clog("INFO", "loadPlugin(" + p + ") -> " + (ok ? "true" : "false/fejl"));
+        if (ok) break;
+    }
+    {
+        bool ok = false;
+        if (DBusMessage* r = call(a, conn, service.c_str(), manager.c_str(),
+                                  kManagerIface.c_str(), "requestSensor", sensorId.c_str())) {
+            replyBool(a, r, ok);
+            a.msg_unref(r);
+        }
+        clog("INFO", "requestSensor(" + sensorId + ") -> " + (ok ? "true" : "false/void"));
     }
 
-    if (DBusMessage* r = call(a, conn, kService, kManager, kManagerIface, "loadPlugin",
-                              "accelerometer")) a.msg_unref(r);
-    if (DBusMessage* r = call(a, conn, kService, kManager, kManagerIface, "requestSensor",
-                              "accelerometer")) a.msg_unref(r);
-
     std::string xml;
-    if (DBusMessage* r = call(a, conn, kService, kSensorPath,
+    if (DBusMessage* r = call(a, conn, service.c_str(), sensorPath.c_str(),
                               "org.freedesktop.DBus.Introspectable", "Introspect", nullptr)) {
         replyString(a, r, xml);
         a.msg_unref(r);
@@ -486,17 +595,18 @@ int sensordChildMain(int fd) {
     std::string startIface;
     const SignalInfo sig = pickSignal(xml, startIface);
 
-    if (DBusMessage* r = call(a, conn, kService, kSensorPath, startIface.c_str(), "start",
-                              nullptr)) a.msg_unref(r);
+    if (DBusMessage* r = call(a, conn, service.c_str(), sensorPath.c_str(), startIface.c_str(),
+                              "start", nullptr))
+        a.msg_unref(r);
 
-    const std::string rule = std::string("type='signal',path='") + kSensorPath +
+    const std::string rule = std::string("type='signal',path='") + sensorPath +
                              "',interface='" + sig.iface + "',member='" + sig.member + "'";
     a.error_init(&err);
     if (!a.bus_add_match(conn, rule.c_str(), &err) || a.error_is_set(&err)) {
         clog("WARN", "add_match fejlede — prøver bredere match");
         a.error_free(&err);
         a.error_init(&err);
-        const std::string broad = std::string("type='signal',path='") + kSensorPath + "'";
+        const std::string broad = std::string("type='signal',path='") + sensorPath + "'";
         a.bus_add_match(conn, broad.c_str(), &err);
         if (a.error_is_set(&err)) a.error_free(&err);
     } else {
@@ -513,19 +623,28 @@ int sensordChildMain(int fd) {
     a.conn_add_filter(conn, reinterpret_cast<void*>(&filterCb), &ctx, nullptr);
 
     char hdr[256];
-    std::snprintf(hdr, sizeof hdr, "# sensord service=%s path=%s signal=%s.%s\n", kService,
-                  kSensorPath, sig.iface.c_str(), sig.member.c_str());
+    std::snprintf(hdr, sizeof hdr, "# sensord service=%s path=%s signal=%s.%s\n",
+                  service.c_str(), sensorPath.c_str(), sig.iface.c_str(), sig.member.c_str());
     ssize_t off = 0;
     while (off < static_cast<ssize_t>(std::strlen(hdr))) {
         const ssize_t w = ::write(fd, hdr + off, std::strlen(hdr) - off);
         if (w <= 0) break;
         off += w;
     }
-    clog("INFO", std::string("lytter på ") + sig.iface + "." + sig.member + " på " +
-                     kSensorPath);
+    clog("INFO", std::string("lytter på ") + sig.iface + "." + sig.member + " på " + sensorPath);
 
+    const double t0 = nowSec();
+    double lastHb = t0;
     while (!g_stop) {
         if (!a.read_write_dispatch(conn, 200)) break;
+        const double t = nowSec();
+        if (t - lastHb >= 2.0) {
+            lastHb = t;
+            char m[160];
+            std::snprintf(m, sizeof m, "dispatch kører — modtaget %lld prøver (%.0fs)",
+                          ctx.received, t - t0);
+            clog("INFO", m);
+        }
     }
     a.conn_unref(conn);
     return 0;

@@ -189,7 +189,7 @@ st_ok=$(grep -c "sensor-selftest\] OK" "$SENSOR_ST_LOG" 2>/dev/null || true)
 s_kilde=$(grep -m1 "^\[sensor\]\[INFO\] kilde=" "$SENSOR_RUN_LOG" 2>/dev/null | sed -E 's/.*kilde=([a-z]+).*/\1/' || true)
 s_samples=$(grep -c "^\[accel\]" "$SENSOR_RUN_LOG" 2>/dev/null || true)
 s_mag=$(sed -n 's/.*gennemsnitlig_mag=\([0-9.]*\).*/\1/p' "$SENSOR_RUN_LOG" 2>/dev/null | tail -n 1)
-s_uddrag=$(grep -E "^\[sensor\]|^\[accel\]" "$SENSOR_RUN_LOG" 2>/dev/null | head -n 4)
+s_uddrag=$(grep -E "^\[sensor\]|^\[accel\]|sensord-child" "$SENSOR_RUN_LOG" 2>/dev/null | head -n 10)
 
 if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ] && [ "$loopback" -gt 0 ] \
    && [ "$st_ok" -gt 0 ] && [ "$SENSOR_ST_EXIT" != "139" ] \

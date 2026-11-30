@@ -237,9 +237,13 @@ std::unique_ptr<IAccelSource> makeEvdevSource(const std::string& device) {
 }
 
 std::unique_ptr<IAccelSource> makeAutoSource() {
-    // sensord først: på Sailfish OS 5.x ligger accelerometeret bag sensorfw
-    // (system-D-Bus), ikke nødvendigvis som evdev-node.
+    // Rækkefølge på Sailfish OS 5.x (sailjail): sensord (system-D-Bus) først,
+    // så IIO/sysfs, så evdev — første kilde der virker vinder.
     if (auto s = makeSensordSource()) {
+        if (s->open()) return s;
+        s->close();
+    }
+    if (auto s = makeIioSource()) {
         if (s->open()) return s;
         s->close();
     }

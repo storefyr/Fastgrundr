@@ -50,9 +50,10 @@ public:
 };
 
 std::unique_ptr<IAccelSource> makeSensordSource();                          // sensord via system-D-Bus (child-proces)
+std::unique_ptr<IAccelSource> makeIioSource(const std::string& root = "");  // /sys/bus/iio/devices (tom = default/env)
 std::unique_ptr<IAccelSource> makeEvdevSource(const std::string& device = "");  // tom = autoscan /dev/input/event*
 std::unique_ptr<IAccelSource> makeFileSource(const std::string& path, bool loop = false);
-std::unique_ptr<IAccelSource> makeAutoSource();  // sensord -> evdev (første der virker)
+std::unique_ptr<IAccelSource> makeAutoSource();  // sensord -> iio -> evdev (første der virker)
 
 // ---------------------------------------------------------------------------
 //  Generisk analytik — afledte mål som spillene frit kan bruge:

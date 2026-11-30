@@ -7,6 +7,7 @@ add_library(skyggelund_sensors STATIC
   src/analytics.cpp
   src/sources.cpp
   src/sensord_source.cpp
+  src/iio_source.cpp
   src/selftest.cpp
 )
 target_include_directories(skyggelund_sensors PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

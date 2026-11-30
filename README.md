@@ -33,7 +33,7 @@ kun i en isoleret child-proces, så et driver-crash aldrig kan crashe spillet.
 cmake -S . -B build-native && cmake --build build-native
 # Kun sensor-check (ingen SDL2 nødvendig):
 cmake -S smoke/sensor-check -B build-sensor && cmake --build build-sensor
-./build-sensor/skyggelund-sensor-check --selftest
+./build-sensor/skyggelund-sensor-check --selftest   # "[sensor-selftest] OK scenarier=8/8"
 
 # Cross til aarch64 uden Sailfish SDK (Debian/Ubuntu/CI):
 RPM_BUILD_CMAKE_ARGS="-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/aarch64-cross.toolchain.cmake" \
@@ -56,7 +56,7 @@ release-RPM og installerer (`devel-su` spørger om kodeord på terminalen, også
 ```sh
 curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh | sh
 # eller en bestemt version, når releasen lige er pushet (venter hver 12. sekund):
-curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh | sh -s -- 0.3.0
+curl -fsSL https://raw.githubusercontent.com/storefyr/Fastgrundr/main/scripts/install.sh | sh -s -- 0.5.0
 ```
 
 Bagefter ligger app'en **"Skyggelund Smoke"** i app-rækken (eller kør `dual_path_smoke` i terminalen).
@@ -88,10 +88,12 @@ game-agnostiske afledte mål — Skyggelund Saga bestemmer selv, hvad de betyder
 - **Tyngdekraft-puslespil** (kugle i labyrint): `gx/gy/gz` (tyngdekraftsvektor) eller `roll/pitch`
 - **Hjertebanken** (rytmisk puls): `bpm`/`bpmConf` (dominerende puls 48–150 slag/min via autokorrelation)
 
-Kilder (auto-rækkefølge): **sensord** (Sailfish sensor framework over system-D-Bus
-`com.nokia.SensorService`, i en isoleret child-proces — crash-sikkert), så **evdev**
-(`/dev/input/event*`), plus **file** til replay. libdbus dlopen'es ved køretid, så der
-er ingen ekstra link-afhængighed; alle prøver normaliseres til g ved autokalibrering.
+Kilder (auto-rækkefølge): **sensord** (Sailfish sensor framework over system-D-Bus —
+service og sensor-node opdages ved `ListNames`/`Introspect`, i en isoleret child-proces,
+crash-sikkert), så **iio** (`/sys/bus/iio/devices`, `in_accel_*_raw`+`in_accel_scale`),
+så **evdev** (`/dev/input/event*`), plus **file** til replay. libdbus dlopen'es ved
+køretid, så der er ingen ekstra link-afhængighed; alle prøver normaliseres til g ved
+autokalibrering (m/s²/g/mg detekteres automatisk).
 
 ```sh
 # På enheden eller i CI (qemu) — syntetiske scenarier uden hardware:
@@ -101,6 +103,7 @@ skyggelund-sensor-check --selftest          # logger "[sensor-selftest] OK scena
 skyggelund-sensor-check --source auto --duration 10
 # Eksplicit kilde eller replay:
 skyggelund-sensor-check --source sensord --duration 30
+skyggelund-sensor-check --source iio --duration 30
 skyggelund-sensor-check --source evdev --device /dev/input/event3 --duration 30
 skyggelund-sensor-check --source file:/tmp/optagelse.txt --loop --duration 60
 ```

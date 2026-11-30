@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace skyggelund::sensors {
@@ -226,6 +227,52 @@ bool scenarioFile() {
     return ok;
 }
 
+bool scenarioIio() {
+    char root[128];
+    std::snprintf(root, sizeof root, "/tmp/skyggelund-iio-selftest-%d", static_cast<int>(::getpid()));
+    const std::string dev = std::string(root) + "/iio:device0";
+    ::mkdir(root, 0755);
+    ::mkdir(dev.c_str(), 0755);
+    const auto wr = [&](const char* name, const char* val) {
+        FILE* f = std::fopen((dev + "/" + name).c_str(), "w");
+        if (f) {
+            std::fputs(val, f);
+            std::fclose(f);
+        }
+    };
+    wr("in_accel_x_raw", "0\n");
+    wr("in_accel_y_raw", "0\n");
+    wr("in_accel_z_raw", "1000\n");       // 1000 LSB
+    wr("in_accel_scale", "0.00980665\n");  // -> 9.80665 m/s² = 1 g
+    bool ok = false;
+    {
+        auto src = makeIioSource(root);
+        if (!src->open()) {
+            slog("scenarie=iio FAIL (open — ingen fake iio:device)");
+        } else {
+            AccelAnalytics an;
+            AccelSample s{};
+            Frame f;
+            int count = 0;
+            while (count < 130 && src->read(s, 50)) {
+                f = an.push(s);
+                ++count;
+            }
+            src->close();
+            ok = count >= 100 && approx(f.z, 1.0, 0.05) && approx(f.mag, 1.0, 0.05);
+            char m[200];
+            std::snprintf(m, sizeof m, "scenarie=iio-sysfs %s antal=%d z=%.4f mag=%.4f (i g)",
+                          ok ? "OK" : "FAIL", count, f.z, f.mag);
+            slog(m);
+        }
+    }
+    for (const char* n : {"in_accel_x_raw", "in_accel_y_raw", "in_accel_z_raw", "in_accel_scale"})
+        ::unlink((dev + "/" + n).c_str());
+    ::rmdir(dev.c_str());
+    ::rmdir(root);
+    return ok;
+}
+
 bool scenarioGraceful() {
     // sensord uden systembus/libdbus skal fejle PÆNT (open()==false), aldrig crashe.
     auto src = makeSensordSource();
@@ -247,7 +294,7 @@ bool runSelfTest() {
     slog("starter — syntetiske scenarier uden hardware");
     int pass = 0, total = 0;
     const bool r[] = {scenarioRest(), scenarioTilt(), scenarioShake(), scenarioPulse(),
-                      scenarioEvdev(), scenarioFile(), scenarioGraceful()};
+                      scenarioEvdev(), scenarioFile(), scenarioIio(), scenarioGraceful()};
     for (bool b : r) {
         ++total;
         if (b) ++pass;

@@ -49,7 +49,7 @@ void usage() {
     std::fprintf(stderr,
                  "Brug:\n"
                  "  skyggelund-sensor-check --selftest\n"
-                 "  skyggelund-sensor-check [--source auto|sensord|evdev|file:STI]\n"
+                 "  skyggelund-sensor-check [--source auto|sensord|iio|evdev|file:STI]\n"
                  "                          [--device /dev/input/eventN] [--loop]\n"
                  "                          [--duration SEK (0 = uendeligt)] [--print-hz HZ]\n");
 }
@@ -102,6 +102,9 @@ int main(int argc, char** argv) {
     } else if (source == "sensord") {
         src = skyggelund::sensors::makeSensordSource();
         if (src && !src->open()) { src->close(); src = nullptr; }
+    } else if (source == "iio") {
+        src = skyggelund::sensors::makeIioSource();
+        if (src && !src->open()) { src->close(); src = nullptr; }
     } else if (source == "evdev") {
         src = skyggelund::sensors::makeEvdevSource(device);
         if (src && !src->open()) { src->close(); src = nullptr; }
@@ -109,12 +112,12 @@ int main(int argc, char** argv) {
         src = skyggelund::sensors::makeFileSource(source.substr(5), loop);
         if (src && !src->open()) { src->close(); src = nullptr; }
     } else {
-        std::fprintf(stderr, "Ukendt --source: %s (auto|sensord|evdev|file:STI)\n", source.c_str());
+        std::fprintf(stderr, "Ukendt --source: %s (auto|sensord|iio|evdev|file:STI)\n", source.c_str());
         return 2;
     }
 
     if (!src) {
-        log("FATAL", "ingen sensor-kilde tilgængelig (prøvede sensord + evdev)");
+        log("FATAL", "ingen sensor-kilde tilgængelig (prøvede sensord + iio + evdev)");
         return 2;
     }
     log("INFO", "kilde=" + src->name() + " detalje=" + src->detail());
