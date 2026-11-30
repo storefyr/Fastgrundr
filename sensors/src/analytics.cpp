@@ -310,4 +310,54 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
     return f;
 }
 
+// ---------------------------------------------------------------------------
+//  SensorFusion — accel + mag: rå målinger bevares, heading stabiliseres via
+//  tyngdekraft (tilt-kompensation) + cirkulær udjævning (sin/cos, wrap-sikker).
+// ---------------------------------------------------------------------------
+SensorFusion::SensorFusion(Config cfg) : cfg_(cfg) {}
+
+void SensorFusion::reset() {
+    accelAn_.reset();
+    magAn_.reset();
+    f_ = Fused{};
+    hSin_ = 0.0;
+    hCos_ = 1.0;
+    lastMagT_ = 0.0;
+    haveAccel_ = false;
+    haveMag_ = false;
+}
+
+void SensorFusion::pushAccel(const AccelSample& s) {
+    f_.accelRaw = s;
+    f_.accel = accelAn_.push(s);
+    f_.rollDeg = f_.accel.rollDeg;
+    f_.pitchDeg = f_.accel.pitchDeg;
+    haveAccel_ = true;
+}
+
+void SensorFusion::pushMag(const MagSample& s) {
+    f_.magRaw = s;
+    // Tilt-kompensation med aktuel tyngdekrafts-EMA fra accel-analytikken.
+    f_.mag = magAn_.push(s, f_.accel.gx, f_.accel.gy, f_.accel.gz);
+    haveMag_ = true;
+    if (haveAccel_) {
+        f_.headingValid = true;
+        const double raw = f_.mag.headingTiltDeg;
+        double dt = s.t - lastMagT_;
+        if (dt < 1e-4) dt = 1e-4;
+        if (dt > 0.5) dt = 0.5;
+        lastMagT_ = s.t;
+        const double rad = raw * kPi / 180.0;
+        if (cfg_.headingTauSec > 0.0) {
+            const double alpha = 1.0 - std::exp(-dt / cfg_.headingTauSec);
+            hSin_ += alpha * (std::sin(rad) - hSin_);
+            hCos_ += alpha * (std::cos(rad) - hCos_);
+        } else {
+            hSin_ = std::sin(rad);
+            hCos_ = std::cos(rad);
+        }
+        f_.headingDeg = std::atan2(hSin_, hCos_) * kRad2Deg;
+    }
+}
+
 }  // namespace skyggelund::sensors

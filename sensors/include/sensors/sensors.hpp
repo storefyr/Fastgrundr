@@ -253,9 +253,49 @@ private:
     void computePulse();
 };
 
+// ---------------------------------------------------------------------------
+//  Sensor-fusion: accelerometer + magnetometer i ét resultat.
+//  Leverer BÅDE de rå, ubehandlede målinger (accelRaw/magRaw + deres analytik)
+//  OG den stabiliserede, tilt-kompenserede retning (headingDeg) — det
+//  overliggende lag vælger selv, hvad det vil bruge.
+// ---------------------------------------------------------------------------
+class SensorFusion {
+public:
+    struct Config {
+        double headingTauSec = 0.2;  // udjævning af stabiliseret heading (0 = fra)
+    };
+    struct Fused {
+        AccelSample accelRaw{};  // rå accel-prøve (g)
+        MagSample magRaw{};      // rå mag-prøve (kilde-enhed)
+        Frame accel;             // accel-analytik (hældning, ryk, puls, ro)
+        MagFrame mag;            // mag-analytik (rå headingDeg, feltstyrke, forstyrrelser)
+        double rollDeg = 0.0, pitchDeg = 0.0;   // tyngdekraftsbaseret hældning
+        double headingDeg = 0.0;                // STABILISERET tilt-kompenseret heading, grader
+        bool headingValid = false;              // true når både accel og mag er set
+    };
+
+    SensorFusion() = default;
+    explicit SensorFusion(Config cfg);
+    void pushAccel(const AccelSample& s);
+    void pushMag(const MagSample& s);
+    const Fused& frame() const { return f_; }
+    void reset();
+    const Config& config() const { return cfg_; }
+
+private:
+    Config cfg_;
+    AccelAnalytics accelAn_;
+    MagAnalytics magAn_;
+    Fused f_;
+    double hSin_ = 0.0, hCos_ = 1.0;  // udjævnet heading som (sin, cos) — håndterer wrap-around
+    double lastMagT_ = 0.0;
+    bool haveAccel_ = false;
+    bool haveMag_ = false;
+};
+
 // Selftest: syntetiske scenarier (hvile, hældning, ryst, puls) gennem
 // analytikken + parser-tests af evdev/file/iio-kilder + mag-scenarier +
-// graceful degradation af sensord uden systembus.
+// fusion-scenarie + graceful degradation af sensord uden systembus.
 // Logger "[sensor-selftest] ..." på stderr. Returnerer true ved PASS.
 bool runSelfTest();
 

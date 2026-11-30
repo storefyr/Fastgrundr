@@ -7,7 +7,8 @@
 # Rapport-punkter: opstart, software-rendering (wl_shm), SDL/GPU/EGL-fejl,
 # SIGSEGV, loopback-sync (to roller over 127.0.0.1 på samme enhed) samt
 # sensor-laget: [6] syntetisk selftest, [7] live accelerometer, [8] live
-# magnetometer (kompas, rå værdier) — hver med kilde + antal prøver.
+# magnetometer (kompas, rå værdier), [9] live sensor-fusion (stabil heading)
+# — hver med kilde + antal prøver.
 #
 # ÉN kommandolinje i telefonens terminal (pipe-formen virker, fordi scriptet
 # re-exec'er sig selv med stdin fra /dev/tty, så devel-su stadig kan spørge
@@ -164,14 +165,14 @@ done
 wait "$PID" 2>/dev/null
 EXIT_KODE=$?
 
-echo "[5/8] Kører sensor-selftest (syntetiske scenarier, ingen hardware nødvendig) ..."
+echo "[5/9] Kører sensor-selftest (syntetiske scenarier, ingen hardware nødvendig) ..."
 SENSOR_BIN="/usr/bin/skyggelund-sensor-check"
 SENSOR_ST_LOG="/tmp/skyggelund-sensor-selftest.log"
 SENSOR_RUN_LOG="/tmp/skyggelund-sensor-run.log"
 "$SENSOR_BIN" --selftest > "$SENSOR_ST_LOG" 2>&1
 SENSOR_ST_EXIT=$?
 
-echo "[6/8] Kører accelerometer live 8s (auto-kilde: sensord -> iio -> evdev) ..."
+echo "[6/9] Kører accelerometer live 8s (auto-kilde: sensord -> iio -> evdev) ..."
 "$SENSOR_BIN" --source auto --duration 8 > "$SENSOR_RUN_LOG" 2>&1 &
 SPID=$!
 i=0
@@ -185,7 +186,7 @@ fi
 wait "$SPID" 2>/dev/null
 SENSOR_RUN_EXIT=$?
 
-echo "[7/8] Kører magnetometer (kompas) live 8s (auto-kilde: sensord -> iio) ..."
+echo "[7/9] Kører magnetometer (kompas) live 8s (auto-kilde: sensord -> iio) ..."
 SENSOR_MAG_LOG="/tmp/skyggelund-sensor-mag-run.log"
 "$SENSOR_BIN" --mag --source auto --duration 8 > "$SENSOR_MAG_LOG" 2>&1 &
 MPID=$!
@@ -200,7 +201,22 @@ fi
 wait "$MPID" 2>/dev/null
 SENSOR_MAG_EXIT=$?
 
-echo "[8/8] Analyserer log ..."
+echo "[8/9] Kører sensor-fusion (accel+mag, stabil heading) live 8s ..."
+SENSOR_FUSION_LOG="/tmp/skyggelund-sensor-fusion-run.log"
+"$SENSOR_BIN" --fusion --source auto --mag-source auto --duration 8 > "$SENSOR_FUSION_LOG" 2>&1 &
+FPID=$!
+i=0
+while [ "$i" -lt 12 ] && kill -0 "$FPID" 2>/dev/null; do
+    sleep 1
+    i=$((i + 1))
+done
+if kill -0 "$FPID" 2>/dev/null; then
+    kill "$FPID" 2>/dev/null
+fi
+wait "$FPID" 2>/dev/null
+SENSOR_FUSION_EXIT=$?
+
+echo "[9/9] Analyserer log ..."
 opstart=$(grep -c "Dual-Path røgtest starter" "$RUN_LOG" 2>/dev/null || true)
 software=$(grep -Ec "software-renderer OK|software-fallback|software-sti" "$RUN_LOG" 2>/dev/null || true)
 fatal=$(grep -c "FATAL" "$RUN_LOG" 2>/dev/null || true)
@@ -217,11 +233,16 @@ m_kilde=$(grep -m1 "^\[sensor\]\[INFO\] kilde=" "$SENSOR_MAG_LOG" 2>/dev/null | 
 m_samples=$(grep -c "^\[mag\]" "$SENSOR_MAG_LOG" 2>/dev/null || true)
 m_mag=$(sed -n 's/.*gennemsnitlig_mag=\([0-9.]*\).*/\1/p' "$SENSOR_MAG_LOG" 2>/dev/null | tail -n 1)
 m_uddrag=$(grep -E "^\[sensor\]|^\[mag\]|sensord-child" "$SENSOR_MAG_LOG" 2>/dev/null | head -n 10)
+f_kilde=$(grep -m1 "^\[sensor\]\[INFO\] kilde=" "$SENSOR_FUSION_LOG" 2>/dev/null | sed -E 's/.*kilde=([a-z+]+).*/\1/' || true)
+f_samples=$(grep -c "^\[fusion\]" "$SENSOR_FUSION_LOG" 2>/dev/null || true)
+f_heading=$(sed -n 's/.*sensor=fusion heading=\([-0-9.]*\).*/\1/p' "$SENSOR_FUSION_LOG" 2>/dev/null | tail -n 1)
+f_uddrag=$(grep -E "^\[sensor\]|^\[fusion\]|sensord-child" "$SENSOR_FUSION_LOG" 2>/dev/null | head -n 10)
 
 if [ "$opstart" -gt 0 ] && [ "$software" -gt 0 ] && [ "$fatal" -eq 0 ] && [ "$sigsegv" -eq 0 ] && [ "$EXIT_KODE" != "139" ] && [ "$loopback" -gt 0 ] \
    && [ "$st_ok" -gt 0 ] && [ "$SENSOR_ST_EXIT" != "139" ] \
    && [ -n "$s_kilde" ] && [ "$s_samples" -ge 10 ] && [ "$SENSOR_RUN_EXIT" != "139" ] \
-   && [ -n "$m_kilde" ] && [ "$m_samples" -ge 10 ] && [ "$SENSOR_MAG_EXIT" != "139" ]; then
+   && [ -n "$m_kilde" ] && [ "$m_samples" -ge 10 ] && [ "$SENSOR_MAG_EXIT" != "139" ] \
+   && [ -n "$f_kilde" ] && [ "$f_samples" -ge 10 ] && [ "$SENSOR_FUSION_EXIT" != "139" ]; then
     resultat="PASS"
 else
     resultat="FAIL"
@@ -235,6 +256,7 @@ if [ "$loopback" -gt 0 ]; then s5="OK"; else s5="FEJL"; fi
 if [ "$st_ok" -gt 0 ] && [ "$SENSOR_ST_EXIT" != "139" ]; then s6="OK (exit=$SENSOR_ST_EXIT)"; else s6="FEJL (exit=$SENSOR_ST_EXIT)"; fi
 if [ -n "$s_kilde" ] && [ "$s_samples" -ge 10 ] && [ "$SENSOR_RUN_EXIT" != "139" ]; then s7="OK kilde=$s_kilde prøver=$s_samples mag=${s_mag:-?}g"; else s7="FEJL kilde=${s_kilde:-ingen} prøver=$s_samples exit=$SENSOR_RUN_EXIT"; fi
 if [ -n "$m_kilde" ] && [ "$m_samples" -ge 10 ] && [ "$SENSOR_MAG_EXIT" != "139" ]; then s8="OK kilde=$m_kilde prøver=$m_samples mag=${m_mag:-?} (rå)"; else s8="FEJL kilde=${m_kilde:-ingen} prøver=$m_samples exit=$SENSOR_MAG_EXIT"; fi
+if [ -n "$f_kilde" ] && [ "$f_samples" -ge 10 ] && [ "$SENSOR_FUSION_EXIT" != "139" ]; then s9="OK kilde=$f_kilde prøver=$f_samples heading=${f_heading:-?}"; else s9="FEJL kilde=${f_kilde:-ingen} prøver=$f_samples exit=$SENSOR_FUSION_EXIT"; fi
 
 {
     echo "=============================================================="
@@ -253,6 +275,7 @@ if [ -n "$m_kilde" ] && [ "$m_samples" -ge 10 ] && [ "$SENSOR_MAG_EXIT" != "139"
     echo "[6] Sensor-selftest (syntetiske scenarier) $s6"
     echo "[7] Live accelerometer fra hardware ... $s7"
     echo "[8] Live magnetometer (kompas) ... $s8"
+    echo "[9] Live sensor-fusion (accel+mag) . $s9"
     echo
     echo "--- sensor-log (kilde + første prøver) ---"
     if [ -n "$s_uddrag" ]; then
@@ -264,6 +287,13 @@ if [ -n "$m_kilde" ] && [ "$m_samples" -ge 10 ] && [ "$SENSOR_MAG_EXIT" != "139"
     echo "--- mag-log (kilde + første prøver) ---"
     if [ -n "$m_uddrag" ]; then
         echo "$m_uddrag"
+    else
+        echo "(ingen)"
+    fi
+    echo
+    echo "--- fusion-log (kilde + første prøver) ---"
+    if [ -n "$f_uddrag" ]; then
+        echo "$f_uddrag"
     else
         echo "(ingen)"
     fi
@@ -285,5 +315,5 @@ echo "=== KOPIÉR FRA HER (kopiér ind i PR/issue) ==="
 cat "$RAPPORT"
 echo "=== KOPIÉR TIL HER ==="
 echo
-echo "Fuld log: $RUN_LOG — sensor-logs: $SENSOR_ST_LOG / $SENSOR_RUN_LOG / $SENSOR_MAG_LOG — rapport gemt på enheden: $RAPPORT"
+echo "Fuld log: $RUN_LOG — sensor-logs: $SENSOR_ST_LOG / $SENSOR_RUN_LOG / $SENSOR_MAG_LOG / $SENSOR_FUSION_LOG — rapport gemt på enheden: $RAPPORT"
 [ "$resultat" = "PASS" ]

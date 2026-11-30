@@ -34,7 +34,7 @@ kun i en isoleret child-proces, så et driver-crash aldrig kan crashe spillet.
 cmake -S . -B build-native && cmake --build build-native
 # Kun sensor-check (ingen SDL2 nødvendig):
 cmake -S smoke/sensor-check -B build-sensor && cmake --build build-sensor
-./build-sensor/skyggelund-sensor-check --selftest   # "[sensor-selftest] OK scenarier=16/16"
+./build-sensor/skyggelund-sensor-check --selftest   # "[sensor-selftest] OK scenarier=17/17"
 
 # Cross til aarch64 uden Sailfish SDK (Debian/Ubuntu/CI):
 RPM_BUILD_CMAKE_ARGS="-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/aarch64-cross.toolchain.cmake" \
@@ -101,7 +101,7 @@ programmet. Puls-beregningen læser ringbufferne direkte (ingen kopier/allokerin
 
 ```sh
 # På enheden eller i CI (qemu) — syntetiske scenarier uden hardware:
-skyggelund-sensor-check --selftest          # logger "[sensor-selftest] OK scenarier=16/16"
+skyggelund-sensor-check --selftest          # logger "[sensor-selftest] OK scenarier=17/17"
 
 # Live fra hardware, 10 sekunder, 10 linjer/s på stderr:
 skyggelund-sensor-check --source auto --duration 10
@@ -136,7 +136,7 @@ rækkefølgen `rawxyz`, `xyz`, …) så **iio**, plus **file** til replay.
 - **Rolighed**: `calm` (0..1 ud fra relativ varians af feltstyrken)
 
 ```sh
-skyggelund-sensor-check --selftest          # "[sensor-selftest] OK scenarier=16/16" (accel + mag)
+skyggelund-sensor-check --selftest          # "[sensor-selftest] OK scenarier=17/17" (accel + mag)
 skyggelund-sensor-check --mag --source auto --duration 10     # live kompas, rå værdier
 skyggelund-sensor-check --mag --source file:/tmp/mag.txt --loop
 ```

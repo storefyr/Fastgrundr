@@ -53,10 +53,10 @@ void usage() {
     std::fprintf(stderr,
                  "Brug:\n"
                  "  skyggelund-sensor-check --selftest\n"
-                 "  skyggelund-sensor-check [--mag] [--source auto|sensord|iio|evdev|file:STI]\n"
-                 "                          [--device /dev/input/eventN] [--loop]\n"
+                 "  skyggelund-sensor-check [--mag|--fusion] [--source auto|sensord|iio|evdev|file:STI]\n"
+                 "                          [--mag-source auto|sensord|iio|file:STI] [--device /dev/input/eventN] [--loop]\n"
                  "                          [--duration SEK (0 = uendeligt)] [--print-hz HZ]\n"
-                 "  --mag = magnetometer (rå værdier) i stedet for accelerometer\n");
+                 "  --mag = magnetometer (rå værdier); --fusion = accel+mag fusion (stabil heading + rå)\n");
 }
 
 double nowSec() {
@@ -74,6 +74,8 @@ int main(int argc, char** argv) {
     bool loop = false;
     bool selftest = false;
     bool mag = false;
+    bool fusion = false;
+    std::string magSource;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -86,6 +88,8 @@ int main(int argc, char** argv) {
         };
         if (a == "--selftest") selftest = true;
         else if (a == "--mag") mag = true;
+        else if (a == "--fusion") fusion = true;
+        else if (a == "--mag-source") magSource = need("--mag-source");
         else if (a == "--source") source = need("--source");
         else if (a == "--device") device = need("--device");
         else if (a == "--duration") duration = std::atof(need("--duration"));
@@ -105,6 +109,68 @@ int main(int argc, char** argv) {
 
     ::signal(SIGTERM, onStop);
     ::signal(SIGINT, onStop);
+
+    if (fusion) {
+        // Sensor-fusion: accel-kilde (--source) + mag-kilde (--mag-source, default auto).
+        std::unique_ptr<IAccelSource> asrc;
+        if (source == "auto") asrc = skyggelund::sensors::makeAutoSource();
+        else if (source == "sensord") { asrc = skyggelund::sensors::makeSensordSource(); if (asrc && !asrc->open()) { asrc->close(); asrc = nullptr; } }
+        else if (source == "iio") { asrc = skyggelund::sensors::makeIioSource(); if (asrc && !asrc->open()) { asrc->close(); asrc = nullptr; } }
+        else if (source == "evdev") { asrc = skyggelund::sensors::makeEvdevSource(device); if (asrc && !asrc->open()) { asrc->close(); asrc = nullptr; } }
+        else if (source.rfind("file:", 0) == 0) { asrc = skyggelund::sensors::makeFileSource(source.substr(5), loop); if (asrc && !asrc->open()) { asrc->close(); asrc = nullptr; } }
+        else { std::fprintf(stderr, "Ukendt --source: %s\n", source.c_str()); return 2; }
+        const std::string ms = magSource.empty() ? "auto" : magSource;
+        std::unique_ptr<IMagSource> msrc;
+        if (ms == "auto") msrc = skyggelund::sensors::makeAutoMagSource();
+        else if (ms == "sensord") { msrc = skyggelund::sensors::makeSensordMagSource(); if (msrc && !msrc->open()) { msrc->close(); msrc = nullptr; } }
+        else if (ms == "iio") { msrc = skyggelund::sensors::makeIioMagSource(); if (msrc && !msrc->open()) { msrc->close(); msrc = nullptr; } }
+        else if (ms.rfind("file:", 0) == 0) { msrc = skyggelund::sensors::makeFileMagSource(ms.substr(5), loop); if (msrc && !msrc->open()) { msrc->close(); msrc = nullptr; } }
+        else { std::fprintf(stderr, "Ukendt --mag-source: %s\n", ms.c_str()); return 2; }
+        if (!asrc || !msrc) {
+            log("FATAL", "fusion: kunne ikke åbne både accel- og mag-kilde");
+            return 2;
+        }
+        log("INFO", "kilde=" + asrc->name() + "+" + msrc->name() + " detalje=" + asrc->detail() +
+                        " | " + msrc->detail() + " sensor=fusion");
+
+        skyggelund::sensors::SensorFusion fus;
+        const double start = nowSec();
+        unsigned long long n = 0;
+        const unsigned long long printEvery =
+            printHz > 0.0 ? static_cast<unsigned long long>(std::max(1.0, 50.0 / printHz)) : 1;
+        while (!g_stop) {
+            if (duration > 0.0 && nowSec() - start >= duration) break;
+            bool got = false;
+            AccelSample a{};
+            if (asrc->read(a, 20)) { fus.pushAccel(a); got = true; }
+            MagSample m{};
+            if (msrc->read(m, 20)) {
+                fus.pushMag(m);
+                got = true;
+                ++n;
+                const auto& f = fus.frame();
+                if (n % printEvery == 0 || n == 1) {
+                    std::fprintf(stderr,
+                                 "[fusion] n=%llu t=%.3f heading=%.1f raaHeading=%.1f roll=%.1f pitch=%.1f "
+                                 "shake=%.2f bpm=%.0f mag=%.1f ax=%.3f ay=%.3f az=%.3f mx=%.1f my=%.1f mz=%.1f\n",
+                                 n, m.t, f.headingDeg, f.mag.headingDeg, f.rollDeg, f.pitchDeg,
+                                 f.accel.shakePeak, f.accel.bpm, f.mag.mag, f.accelRaw.x, f.accelRaw.y,
+                                 f.accelRaw.z, f.magRaw.x, f.magRaw.y, f.magRaw.z);
+                    std::fflush(stderr);
+                }
+            }
+            if (!got) ::usleep(2000);
+        }
+        asrc->close();
+        msrc->close();
+        const double secs = nowSec() - start;
+        char m[256];
+        std::snprintf(m, sizeof m,
+                      "slut samples=%llu sekunder=%.1f kilde=%s+%s sensor=fusion heading=%.1f",
+                      n, secs, asrc->name().c_str(), msrc->name().c_str(), fus.frame().headingDeg);
+        log("INFO", m);
+        return 0;
+    }
 
     if (mag) {
         std::unique_ptr<IMagSource> src;

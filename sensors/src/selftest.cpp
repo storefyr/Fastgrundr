@@ -473,6 +473,36 @@ bool scenarioMagHeadingTilt() {
     return ok;
 }
 
+bool scenarioFusion() {
+    // Verden: B=(30,40,0) → korrekt heading 53.13°. Enhed rullet 30° om x:
+    // accel ser g=(0,-sin30,cos30); mag ser m=R_x(30°)·B. Fusion skal give
+    // stabil heading ≈ 53.13° OG bevare rå målinger uændrede.
+    SensorFusion fus;
+    const double phi = 30.0 * 3.14159265358979323846 / 180.0;
+    const double Bx = 30.0, By = 40.0, Bz = 0.0;
+    const double mx = Bx;
+    const double my = By * std::cos(phi) - Bz * std::sin(phi);
+    const double mz = By * std::sin(phi) + Bz * std::cos(phi);
+    for (int i = 0; i < 150; ++i) {
+        const double t = i / 50.0;
+        fus.pushAccel({t, 0.0, -std::sin(phi), std::cos(phi)});
+        fus.pushMag({t, mx, my, mz});
+    }
+    const auto& f = fus.frame();
+    const double expect = std::atan2(By, Bx) * 180.0 / 3.14159265358979323846;
+    const bool ok = f.headingValid && approx(f.headingDeg, expect, 2.0) &&
+                    approx(f.accelRaw.z, std::cos(phi), 1e-9) &&
+                    approx(f.magRaw.y, my, 1e-9) &&
+                    std::fabs(f.mag.headingDeg - expect) > 2.0;  // rå heading ≠ stabil
+    char m[260];
+    std::snprintf(m, sizeof m,
+                  "scenarie=fusion %s heading(stab)=%.1f raa=%.1f forventet=%.1f accelRaw.z=%.4f magRaw.y=%.2f",
+                  ok ? "OK" : "FAIL", f.headingDeg, f.mag.headingDeg, expect, f.accelRaw.z,
+                  f.magRaw.y);
+    slog(m);
+    return ok;
+}
+
 bool scenarioGracefulMag() {
     // sensord-mag uden systembus/libdbus skal fejle PÆNT, aldrig crashe.
     auto src = makeSensordMagSource();
@@ -498,7 +528,7 @@ bool runSelfTest() {
                       scenarioGraceful(),
                       scenarioMagRest(), scenarioMagHeading(), scenarioMagDisturbance(),
                       scenarioMagPulse(), scenarioIioMag(),   scenarioMagHeadingTilt(),
-                      scenarioGracefulMag()};
+                      scenarioFusion(), scenarioGracefulMag()};
     for (bool b : r) {
         ++total;
         if (b) ++pass;
