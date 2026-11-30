@@ -1,7 +1,9 @@
 # Fastgrundr
 
-Fastgrundr er "Skelettet" til [Skyggelund Saga](../Skyggelund-Saga): en lille, stabil
+Fastgrundr er platformen til [Skyggelund Saga](../Skyggelund-Saga): en lille, stabil
 C++17/SDL2-platform målrettet **Jolla Phone 2026** (aarch64, Sailfish OS, Wayland).
+Den indeholder ingen spillogik — kun rendering, pakning, CI og sensor-laget, som spillet
+linker.
 Filosofien er *stabilitet før acceleration*: GPU-drivere (EGL/OpenGL) på enheden er
 kendt ustabile, så alt kører på en obligatorisk software-sti (`SDL_Surface` +
 `SDL_UpdateWindowSurface`, dvs. wl_shm på Wayland) — hardware-rendereren *sonderes*

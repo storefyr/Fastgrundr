@@ -2,7 +2,7 @@
 //  Skyggelund Saga / Fastgrundr — sensor-lag (accelerometer + magnetometer)
 //
 //  Generisk, game-agnostisk adgang til accelerometer- og kompas-data på Jolla
-//  Phone 2026 (Sailfish OS 5.x, aarch64). Skyggelund Saga (Sjælen) linker dette
+//  Phone 2026 (Sailfish OS 5.x, aarch64). Skyggelund Saga linker dette
 //  bibliotek og bestemmer SELV, hvad data betyder i hvert scenarie:
 //  Verdensbalance (rolig hældning), ryst af lygte, kugle-i-labyrint
 //  (tyngdekraft), hjertebanken (rytmisk puls) — alt sammen bygger på de
