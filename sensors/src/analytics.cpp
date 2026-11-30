@@ -259,7 +259,8 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
         const double tdotu = uy;
         double tx = -tdotu * ux, ty = 1.0 - tdotu * uy, tz = -tdotu * uz;
         const double tl = std::sqrt(tx * tx + ty * ty + tz * tz);
-        if (nl > 1e-9 && tl > 1e-9) {
+        f.tiltDegenerate = !(nl > 1e-9 && tl > 1e-9);
+        if (!f.tiltDegenerate) {
             nx /= nl; ny /= nl; nz /= nl;
             // skærm-højre (vandret) = top0 × op; nål-vinkel = atan2(nord·højre, nord·top)
             const double rx = ty * uz - tz * uy, ry = tz * ux - tx * uz, rz = tx * uy - ty * ux;
@@ -373,7 +374,9 @@ void SensorFusion::pushMag(const MagSample& s) {
                                  f_.accel.gz * f_.accel.gz);
     f_.headingTiltValid = haveAccel_ && gmag > 1e-6;
     f_.headingValid = true;
-    {
+    // Ved degenereret projektion (>90° vip, skærm mod horisonten) beholdes sidste
+    // gode heading — nålen er så korrekt igen med det samme ved tilbagevenden.
+    if (!f_.mag.tiltDegenerate) {
         const double raw = f_.headingTiltValid ? f_.mag.headingTiltDeg : f_.mag.headingDeg;
         double dt = s.t - lastMagT_;
         if (dt < 1e-4) dt = 1e-4;

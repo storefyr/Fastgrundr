@@ -8,7 +8,7 @@
 %define debug_package %{nil}
 
 Name:           skyggelund-smoke
-Version:        1.4.2
+Version:        1.4.3
 Release:        1
 Summary:        Dual-Path røgtest + sensor-lag (accelerometer + magnetometer) for Skyggelund Saga på Fastgrundr
 License:        GPL-3.0-or-later

@@ -203,10 +203,12 @@ struct MagFrame {
     double bpm = 0.0;           // dominerende puls 0.8-2.5 Hz i slag/min (0 = ingen)
     double bpmConf = 0.0;       // 0..1
     double calm = 1.0;          // rolighed 0..1 ud fra relativ varians af feltstyrken
-    double headingDeg = 0.0;    // atan2(y, x) i grader, flad enhed (rå konvention — spillet tolker)
+    double headingDeg = 0.0;    // atan2(x, y) i grader, nål-konvention (rå — spillet tolker)
     double headingTiltDeg = 0.0;  // tilt-kompenseret heading (kræver tyngdekraft fra accel);
                                   // uden tyngdekraft = headingDeg. Stabil uanset hvordan
-                                  // enheden holdes/vinkles i rummet.
+                                  // enheden holdes/vinkles i rummet (0–90° hældning).
+    bool tiltDegenerate = false;  // true når projektionen er tvetydig (skærm vendt mod
+                                  // horisonten, >90° vip) — så bør headingTiltDeg ikke bruges
 };
 
 class MagAnalytics {
