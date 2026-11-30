@@ -556,6 +556,7 @@ struct ChildCtx {
     std::vector<std::pair<std::string, char>> sigArgs;
     long long received = 0;
     double lastSignalT = -1e9;
+    double lastEmitT = -1e9;  // sidst faktisk AFsendte prøve (signal ELLER poll)
     bool autoscale = true;
     std::vector<std::string> props;
     detail::AutoScaler scaler;
@@ -609,6 +610,7 @@ bool pickXyz(const std::vector<TVal>& vals,
 // Fælles emission: ved autoscale kalibreres til g (accelerometer), ellers
 // skrives de rå værdier direkte på pipe'et (magnetometer — spillet tolker selv).
 void emitSample(ChildCtx& c, double x, double y, double z) {
+    c.lastEmitT = nowSec();
     if (!c.autoscale) {
         writeLine(c.fd, nowSec(), x, y, z);
         ++c.received;
@@ -927,7 +929,10 @@ int sensordChildMain(int fd, const SensordSpec& spec) {
         const double t = nowSec();
         // Denne sensord leverer data via xyz-property'en — poll den ved 50 Hz,
         // medmindre dataAvailable-signaler allerede flyder (så stopper vi poll).
-        if (t - ctx.lastSignalT > 0.1 && t - lastPoll >= 0.020) {
+        // Poll property som fallback så længe der ikke er KOMMET en prøve for nylig
+        // (signal eller poll) — hvis dataAvailable-signaler ankommer men ikke kan
+        // parses, må strømmen ikke fryse: poll fortsætter så ved 50 Hz.
+        if (t - ctx.lastEmitT > 0.1 && t - lastPoll >= 0.020) {
             lastPoll = t;
             // Denne sensord leverer data via en property (f.eks. xyz / rawxyz) —
             // prøv dem i rækkefølge; første der giver 3 værdier vinder.
