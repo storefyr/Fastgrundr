@@ -144,6 +144,21 @@ skyggelund-sensor-check --mag --source file:/tmp/mag.txt --loop
 I C++: `makeAutoMagSource()` / `makeFileMagSource(sti, loop)` → `IMagSource`, og
 `MagAnalytics::push(MagSample)` → `MagFrame`.
 
+## Sensor-fusion (accel + mag) — rå målinger OG stabil retning
+
+`SensorFusion` (CLI: `--fusion [--source …] [--mag-source …]`) kombinerer de to kilder:
+`pushAccel()`/`pushMag()` → `Fused` med **rå** `accelRaw`/`magRaw` + deres analytik
+(`accel`/`mag`, inkl. rå `headingDeg`) OG den **stabiliserede** `headingDeg`:
+tilt-kompenseret via tyngdekrafts-EMA fra accel + cirkulær (sin/cos) udjævning, så
+retningen er korrekt og stabil uanset hvordan enheden holdes. Spillet vælger selv,
+hvad det vil bruge. Selftest-scenarie: rullet 30° → stabil heading 53.1° mod rå 49.1°.
+
+```sh
+skyggelund-sensor-check --fusion --source auto --mag-source auto --duration 10
+```
+
+I C++: `SensorFusion fus; fus.pushAccel(a); fus.pushMag(m); fus.frame()` → `Fused`.
+
 ## Fra en ekstern maskine (SSH) — alternativ til on-device
 
 ```sh
