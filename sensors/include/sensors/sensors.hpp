@@ -1,8 +1,8 @@
 // ============================================================================
-//  Skyggelund Saga / Fastgrundr — sensor-lag (accelerometer)
+//  Skyggelund Saga / Fastgrundr — sensor-lag (accelerometer + magnetometer)
 //
-//  Generisk, game-agnostisk adgang til accelerometer-data på Jolla Phone
-//  2026 (Sailfish OS 5.x, aarch64). Skyggelund Saga (Sjælen) linker dette
+//  Generisk, game-agnostisk adgang til accelerometer- og kompas-data på Jolla
+//  Phone 2026 (Sailfish OS 5.x, aarch64). Skyggelund Saga (Sjælen) linker dette
 //  bibliotek og bestemmer SELV, hvad data betyder i hvert scenarie:
 //  Verdensbalance (rolig hældning), ryst af lygte, kugle-i-labyrint
 //  (tyngdekraft), hjertebanken (rytmisk puls) — alt sammen bygger på de
@@ -159,10 +159,95 @@ private:
     void computePulse();
 };
 
+// ---------------------------------------------------------------------------
+//  Magnetometer (kompas) — samme arkitektur som accelerometeret, men RÅ data:
+//  prøver leveres i kilde-enheder (sensord: typisk µT; iio: in_mag_raw *
+//  in_mag_scale) uden nogen fortolkning af nord-retning — det overliggende
+//  lag (spillet) bestemmer selv, hvordan orientering læses.
+// ---------------------------------------------------------------------------
+struct MagSample {
+    double t = 0.0;
+    double x = 0.0, y = 0.0, z = 0.0;  // rå magnetfelt-komponenter (kilde-enhed)
+};
+
+class IMagSource {
+public:
+    virtual ~IMagSource() = default;
+    virtual std::string name() const = 0;    // "sensord" | "iio" | "file"
+    virtual std::string detail() const = 0;
+    virtual bool open() = 0;                 // false = ikke tilgængelig (aldrig crash)
+    virtual bool read(MagSample& out, int timeoutMs) = 0;  // false = timeout/EOF
+    virtual void close() = 0;
+};
+
+std::unique_ptr<IMagSource> makeSensordMagSource();                          // sensord via system-D-Bus (child-proces)
+std::unique_ptr<IMagSource> makeIioMagSource(const std::string& root = "");  // /sys/bus/iio/devices in_mag_*
+std::unique_ptr<IMagSource> makeFileMagSource(const std::string& path, bool loop = false);
+std::unique_ptr<IMagSource> makeAutoMagSource();  // sensord -> iio (første der virker)
+
+// Generisk analytik for kompasset — samme slags afledte mål som accelerometeret:
+// feltstyrke, udjævnet feltstyrke, ændringsrate (jerk), magnetiske forstyrrelser
+// (f.eks. metal i nærheden), rytmisk puls (bpm), rolighed (calm) og en rå
+// heading = atan2(y, x) i grader for en fladt liggende enhed (konventionen
+// for hvad der er "nord" bestemmes af spillet).
+struct MagFrame {
+    double t = 0.0;
+    double x = 0.0, y = 0.0, z = 0.0;  // rå prøve (kilde-enhed)
+    double mag = 0.0;      // |m| feltstyrke
+    double smooth = 0.0;   // EMA-udjævnet feltstyrke
+    double jerk = 0.0;     // |d(mag)/dt|
+    double distPeak = 0.0;      // største |mag - smooth| i forstyrrelse-vinduet
+    unsigned distCount = 0;     // antal forstyrrelser over tærsklen i vinduet
+    double bpm = 0.0;           // dominerende puls 0.8-2.5 Hz i slag/min (0 = ingen)
+    double bpmConf = 0.0;       // 0..1
+    double calm = 1.0;          // rolighed 0..1 ud fra relativ varians af feltstyrken
+    double headingDeg = 0.0;    // atan2(y, x) i grader (rå konvention — spillet tolker)
+};
+
+class MagAnalytics {
+public:
+    struct Config {
+        double smoothTauSec = 0.25;      // EMA-tidskonstant for feltstyrke
+        double distThreshold = 10.0;     // forstyrrelse-tærskel |mag-smooth| (kilde-enheder)
+        double distRefractorySec = 0.25;
+        double distWindowSec = 0.6;      // forstyrrelse-vindue (distPeak/distCount)
+        double pulseMinHz = 0.8;         // puls-bånd 0.8-2.5 Hz = 48-150 slag/min
+        double pulseMaxHz = 2.5;
+        double pulseWindowSec = 4.0;     // analysevindue for puls
+        int pulseGridHz = 50;            // internt uniformt gitter til puls
+        double bpmMinConf = 0.35;
+        double calmWindowSec = 1.0;      // vindue for rolighed
+    };
+
+    MagAnalytics() = default;
+    explicit MagAnalytics(Config cfg);
+    MagFrame push(const MagSample& s);
+    void reset();
+    const Config& config() const { return cfg_; }
+
+private:
+    Config cfg_;
+    bool init_ = false;
+    double lastT_ = 0.0;
+    double smooth_ = 0.0;
+    double prevMag_ = 0.0;
+    double lastDistT_ = -1e9;
+    struct Pt { double t, v; };
+    struct VecPt { double t, x, y, z; };
+    // sliding windows som faste ringbuffere — O(1) pr. prøve, ingen element-flytning
+    detail::RingBuffer<Pt, 512> distWin_;
+    detail::RingBuffer<double, 512> distTimes_;
+    detail::RingBuffer<VecPt, 4096> pulseWin_;
+    detail::RingBuffer<Pt, 1024> calmWin_;
+    double lastPulseCalcT_ = -1e9;
+    double bpm_ = 0.0, bpmConf_ = 0.0;
+    void computePulse();
+};
+
 // Selftest: syntetiske scenarier (hvile, hældning, ryst, puls) gennem
-// analytikken + parser-tests af evdev/file-kilder + graceful degradation
-// af sensord uden systembus. Logger "[sensor-selftest] ..." på stderr.
-// Returnerer true ved PASS.
+// analytikken + parser-tests af evdev/file/iio-kilder + mag-scenarier +
+// graceful degradation af sensord uden systembus.
+// Logger "[sensor-selftest] ..." på stderr. Returnerer true ved PASS.
 bool runSelfTest();
 
 }  // namespace skyggelund::sensors

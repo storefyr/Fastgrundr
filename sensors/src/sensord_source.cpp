@@ -37,10 +37,28 @@
 namespace skyggelund::sensors {
 namespace {
 
+// Tag for log-linjer fra child'en ("accel"/"mag"), så flere sensord-kilder
+// kan skelnes i loggen. sættes lige efter fork() i child'en.
+const char* g_childTag = "";
+
 void clog(const char* level, const std::string& msg) {
-    std::fprintf(stderr, "[sensord-child][%s] %s\n", level, msg.c_str());
+    if (g_childTag[0])
+        std::fprintf(stderr, "[sensord-child:%s][%s] %s\n", g_childTag, level, msg.c_str());
+    else
+        std::fprintf(stderr, "[sensord-child][%s] %s\n", level, msg.c_str());
     std::fflush(stderr);
 }
+
+// Konfiguration af én sensord-child: hvilken sensor (match i node-navne),
+// hvilke properties der polles for x/y/z, og om der autokalibreres til g
+// (accelerometer) eller leveres rå (magnetometer).
+struct SensordSpec {
+    const char* tag = "";
+    const char* match = "";       // f.eks. "accel" eller "magnetometer"
+    const char* fallbackId = "";  // f.eks. "accelerometersensor"
+    std::vector<std::string> props;  // prøvet i rækkefølge, f.eks. {"xyz"} / {"rawxyz","xyz"}
+    bool autoscale = true;        // true: AutoScaler til g (accel); false: rå værdier (mag)
+};
 
 // --- minimale libdbus-ABI-deklarationer (ABI-stabile i årtier) -------------
 typedef struct DBusConnection DBusConnection;
@@ -538,6 +556,8 @@ struct ChildCtx {
     std::vector<std::pair<std::string, char>> sigArgs;
     long long received = 0;
     double lastSignalT = -1e9;
+    bool autoscale = true;
+    std::vector<std::string> props;
     detail::AutoScaler scaler;
     std::vector<std::string> pending;  // buffres indtil autokalibrering er klar
 };
@@ -581,8 +601,14 @@ bool pickXyz(const std::vector<TVal>& vals,
     return false;
 }
 
-// Fælles emission: autokalibrering til g, så skriv prøve på pipe'et.
+// Fælles emission: ved autoscale kalibreres til g (accelerometer), ellers
+// skrives de rå værdier direkte på pipe'et (magnetometer — spillet tolker selv).
 void emitSample(ChildCtx& c, double x, double y, double z) {
+    if (!c.autoscale) {
+        writeLine(c.fd, nowSec(), x, y, z);
+        ++c.received;
+        return;
+    }
     const double mag = std::sqrt(x * x + y * y + z * z);
     if (!c.scaler.calibrated()) {
         c.scaler.add(mag);
@@ -643,10 +669,11 @@ int filterCb(DBusConnection*, DBusMessage* msg, void* user) {
     return 0;
 }
 
-int sensordChildMain(int fd) {
+int sensordChildMain(int fd, const SensordSpec& spec) {
     ::signal(SIGPIPE, SIG_IGN);
     ::signal(SIGTERM, onStopSignal);
     ::signal(SIGINT, onStopSignal);
+    g_childTag = spec.tag;
 
     void* h = nullptr;
     const char* kLibCandidates[] = {"libdbus-1.so.3", "/usr/lib64/libdbus-1.so.3",
@@ -731,7 +758,7 @@ int sensordChildMain(int fd) {
             break;
         }
     }
-    std::string sensorId = "accelerometer";
+    std::string sensorId = spec.fallbackId;
     {
         size_t p = 0;
         while ((p = managerXml.find("<node name=\"", p)) != std::string::npos) {
@@ -739,7 +766,7 @@ int sensordChildMain(int fd) {
             const size_t e = managerXml.find('"', b);
             if (e == std::string::npos) break;
             const std::string node = managerXml.substr(b, e - b);
-            if (containsNoCase(node, "accel")) {
+            if (containsNoCase(node, spec.match)) {
                 sensorId = node;
                 break;
             }
@@ -805,16 +832,16 @@ int sensordChildMain(int fd) {
             }
         }
     }
-    // diagnostik: læs nuværende xyz-property én gang
-    {
+    // diagnostik: læs første fungerende property én gang
+    for (const std::string& prop : spec.props) {
+        std::vector<TVal> tv;
         if (DBusMessage* r = callArgs(a, conn, service.c_str(), sensorPath.c_str(),
                                       "org.freedesktop.DBus.Properties", "Get",
-                                      {{kTypeString, sig.iface.c_str()}, {kTypeString, "xyz"}})) {
+                                      {{kTypeString, sig.iface.c_str()}, {kTypeString, prop.c_str()}})) {
             DBusMessageIter it;
             if (a.msg_iter_init(r, &it)) {
-                std::vector<TVal> tv;
                 extractTyped(a, &it, tv, 0);
-                std::string s = "xyz->";
+                std::string s = prop + "->";
                 for (const TVal& v : tv) {
                     char b[40];
                     std::snprintf(b, sizeof b, "%.4f ", v.v);
@@ -824,6 +851,7 @@ int sensordChildMain(int fd) {
             }
             a.msg_unref(r);
         }
+        if (tv.size() >= 3) break;
     }
 
     const std::string rule = std::string("type='signal',path='") + sensorPath +
@@ -852,9 +880,13 @@ int sensordChildMain(int fd) {
     ctx.sigArgs = sig.args;
     a.conn_add_filter(conn, reinterpret_cast<void*>(&filterCb), &ctx, nullptr);
 
-    char hdr[256];
-    std::snprintf(hdr, sizeof hdr, "# sensord service=%s path=%s signal=%s.%s\n",
-                  service.c_str(), sensorPath.c_str(), sig.iface.c_str(), sig.member.c_str());
+    ctx.autoscale = spec.autoscale;
+    ctx.props = spec.props;
+
+    char hdr[320];
+    std::snprintf(hdr, sizeof hdr, "# sensord tag=%s service=%s path=%s signal=%s.%s\n",
+                  spec.tag, service.c_str(), sensorPath.c_str(), sig.iface.c_str(),
+                  sig.member.c_str());
     ssize_t off = 0;
     while (off < static_cast<ssize_t>(std::strlen(hdr))) {
         const ssize_t w = ::write(fd, hdr + off, std::strlen(hdr) - off);
@@ -873,17 +905,26 @@ int sensordChildMain(int fd) {
         // medmindre dataAvailable-signaler allerede flyder (så stopper vi poll).
         if (t - ctx.lastSignalT > 0.1 && t - lastPoll >= 0.020) {
             lastPoll = t;
-            if (DBusMessage* r = callArgs(a, conn, service.c_str(), sensorPath.c_str(),
-                                          "org.freedesktop.DBus.Properties", "Get",
-                                          {{kTypeString, sig.iface.c_str()}, {kTypeString, "xyz"}})) {
-                DBusMessageIter it;
-                if (a.msg_iter_init(r, &it)) {
-                    std::vector<TVal> tv;
-                    extractTyped(a, &it, tv, 0);
-                    double x = 0, y = 0, z = 0;
-                    if (pickXyz(tv, sig.args, x, y, z)) emitSample(ctx, x, y, z);
+            // Denne sensord leverer data via en property (f.eks. xyz / rawxyz) —
+            // prøv dem i rækkefølge; første der giver 3 værdier vinder.
+            for (const std::string& prop : ctx.props) {
+                if (DBusMessage* r = callArgs(a, conn, service.c_str(), sensorPath.c_str(),
+                                              "org.freedesktop.DBus.Properties", "Get",
+                                              {{kTypeString, sig.iface.c_str()},
+                                               {kTypeString, prop.c_str()}})) {
+                    DBusMessageIter it;
+                    if (a.msg_iter_init(r, &it)) {
+                        std::vector<TVal> tv;
+                        extractTyped(a, &it, tv, 0);
+                        double x = 0, y = 0, z = 0;
+                        if (pickXyz(tv, sig.args, x, y, z)) {
+                            emitSample(ctx, x, y, z);
+                            a.msg_unref(r);
+                            break;
+                        }
+                    }
+                    a.msg_unref(r);
                 }
-                a.msg_unref(r);
             }
         }
         if (t - lastHb >= 2.0) {
@@ -918,12 +959,16 @@ bool readLineBuffered(int fd, int timeoutMs, std::string& buf, std::string& out)
     }
 }
 
-class SensordSource : public IAccelSource {
+// Fælles parent-del for alle sensord-kilder: pipe + fork af child'en,
+// zombie-fri lukning (SIGTERM -> WNOHANG-høst -> SIGKILL+høst) og
+// linje-baseret læsning af "t x y z".
+class SensordSourceBase {
 public:
-    std::string name() const override { return "sensord"; }
-    std::string detail() const override { return detail_; }
+    virtual ~SensordSourceBase() { closeBase(); }
 
-    bool open() override {
+    std::string detail() const { return detail_; }
+
+    bool openBase(const SensordSpec& spec) {
         int fds[2];
         if (::pipe(fds) != 0) return false;
         const pid_t pid = ::fork();
@@ -934,7 +979,7 @@ public:
         }
         if (pid == 0) {
             ::close(fds[0]);
-            const int rc = sensordChildMain(fds[1]);
+            const int rc = sensordChildMain(fds[1], spec);
             ::close(fds[1]);
             ::_exit(rc);
         }
@@ -949,14 +994,15 @@ public:
                 buf_ = header + "\n" + buf_;  // var en datalinje — behold den
         } else {
             clog("WARN", "sensord-child svarede ikke (ingen systembus/sensord?)");
-            close();
+            closeBase();
             return false;
         }
         if (detail_.empty()) detail_ = "sensord via system-D-Bus";
         return true;
     }
 
-    bool read(AccelSample& out, int timeoutMs) override {
+    // Læs én rå prøve. Returnerer false ved timeout/EOF (child høstes ved EOF).
+    bool readRaw(double& t, double& x, double& y, double& z, int timeoutMs) {
         if (fd_ < 0) return false;
         for (;;) {
             std::string line;
@@ -966,15 +1012,11 @@ public:
                 return false;
             }
             if (line.empty() || line[0] == '#') continue;
-            double t = 0, x = 0, y = 0, z = 0;
-            if (std::sscanf(line.c_str(), "%lf %lf %lf %lf", &t, &x, &y, &z) == 4) {
-                out = {t, x, y, z};
-                return true;
-            }
+            if (std::sscanf(line.c_str(), "%lf %lf %lf %lf", &t, &x, &y, &z) == 4) return true;
         }
     }
 
-    void close() override {
+    void closeBase() {
         if (pid_ > 0 && !reaped_) {
             // Lukning uden at kunne fryse parent og uden zombie:
             // SIGTERM -> ikke-blokerende høst (WNOHANG-poll) -> ved hæng: SIGKILL + høst.
@@ -991,9 +1033,7 @@ public:
         }
     }
 
-    ~SensordSource() override { close(); }
-
-private:
+protected:
     int fd_ = -1;
     pid_t pid_ = -1;
     bool reaped_ = false;
@@ -1001,10 +1041,50 @@ private:
     std::string buf_;
 };
 
+class SensordSource : public SensordSourceBase, public IAccelSource {
+public:
+    static SensordSpec spec() {
+        return SensordSpec{"accel", "accel", "accelerometersensor", {"xyz"}, true};
+    }
+    std::string name() const override { return "sensord"; }
+    std::string detail() const override { return detail_; }
+    bool open() override { return openBase(spec()); }
+    bool read(AccelSample& out, int timeoutMs) override {
+        double t, x, y, z;
+        if (!readRaw(t, x, y, z, timeoutMs)) return false;
+        out = {t, x, y, z};
+        return true;
+    }
+    void close() override { closeBase(); }
+};
+
+class SensordMagSource : public SensordSourceBase, public IMagSource {
+public:
+    // Magnetometer leveres RÅ (ingen autokalibrering): prøv raw først, så kalibreret.
+    static SensordSpec spec() {
+        return SensordSpec{"mag", "magnetometer", "magnetometersensor",
+                           {"rawxyz", "xyz", "rawXyz", "calibratedXyz"}, false};
+    }
+    std::string name() const override { return "sensord"; }
+    std::string detail() const override { return detail_; }
+    bool open() override { return openBase(spec()); }
+    bool read(MagSample& out, int timeoutMs) override {
+        double t, x, y, z;
+        if (!readRaw(t, x, y, z, timeoutMs)) return false;
+        out = {t, x, y, z};
+        return true;
+    }
+    void close() override { closeBase(); }
+};
+
 }  // namespace
 
 std::unique_ptr<IAccelSource> makeSensordSource() {
     return std::unique_ptr<IAccelSource>(new SensordSource());
+}
+
+std::unique_ptr<IMagSource> makeSensordMagSource() {
+    return std::unique_ptr<IMagSource>(new SensordMagSource());
 }
 
 }  // namespace skyggelund::sensors

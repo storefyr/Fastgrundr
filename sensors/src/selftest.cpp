@@ -46,6 +46,24 @@ private:
     size_t i_ = 0;
 };
 
+// Samme idé for magnetometer-prøver (rå værdier, ingen enhedskonvertering).
+class VectorMagSource : public IMagSource {
+public:
+    explicit VectorMagSource(std::vector<MagSample> v) : v_(std::move(v)) {}
+    std::string name() const override { return "vector"; }
+    std::string detail() const override { return std::to_string(v_.size()) + " prøver"; }
+    bool open() override { return true; }
+    bool read(MagSample& out, int) override {
+        if (i_ >= v_.size()) return false;
+        out = v_[i_++];
+        return true;
+    }
+    void close() override {}
+private:
+    std::vector<MagSample> v_;
+    size_t i_ = 0;
+};
+
 Frame runStream(AccelAnalytics& an, const std::vector<AccelSample>& v) {
     Frame f;
     for (const AccelSample& s : v) f = an.push(s);
@@ -309,14 +327,143 @@ bool scenarioGraceful() {
     return true;
 }
 
+// --- mag-scenarier (rå felt ~50 µT, ingen autokalibrering) -------------------
+
+bool scenarioMagRest() {
+    MagAnalytics an;
+    std::vector<MagSample> v;
+    for (int i = 0; i < 150; ++i) v.push_back({i / 50.0, 0.0, 30.0, 40.0});  // |m| = 50
+    MagFrame f;
+    for (const MagSample& s : v) f = an.push(s);
+    const bool ok = approx(f.mag, 50.0, 0.5) && approx(f.headingDeg, 90.0, 2.0) &&
+                    f.bpm == 0.0 && f.calm > 0.9 && f.distCount == 0;
+    char m[220];
+    std::snprintf(m, sizeof m,
+                  "scenarie=mag-hvile %s mag=%.2f heading=%.1f bpm=%.1f ro=%.2f forst=%u",
+                  ok ? "OK" : "FAIL", f.mag, f.headingDeg, f.bpm, f.calm, f.distCount);
+    slog(m);
+    return ok;
+}
+
+bool scenarioMagHeading() {
+    MagAnalytics an;
+    std::vector<MagSample> v;
+    for (int i = 0; i < 100; ++i) v.push_back({i / 50.0, 50.0, 0.0, 0.0});    // heading -> 0
+    for (int i = 100; i < 200; ++i) v.push_back({i / 50.0, 0.0, -50.0, 0.0});  // heading -> -90
+    MagFrame f;
+    for (const MagSample& s : v) f = an.push(s);
+    const bool ok = approx(f.headingDeg, -90.0, 3.0) && approx(f.mag, 50.0, 0.5);
+    char m[200];
+    std::snprintf(m, sizeof m, "scenarie=mag-retning %s heading=%.1f mag=%.2f",
+                  ok ? "OK" : "FAIL", f.headingDeg, f.mag);
+    slog(m);
+    return ok;
+}
+
+bool scenarioMagDisturbance() {
+    MagAnalytics an;
+    std::vector<MagSample> v;
+    for (int i = 0; i < 100; ++i) v.push_back({i / 50.0, 0.0, 30.0, 40.0});
+    for (int i = 100; i < 115; ++i) v.push_back({i / 50.0, 0.0, 230.0, 40.0});  // metal i nærheden
+    MagFrame f;
+    for (const MagSample& s : v) f = an.push(s);
+    const bool ok = f.distPeak >= 10.0 && f.distCount >= 1;
+    char m[200];
+    std::snprintf(m, sizeof m, "scenarie=mag-forstyrrelse %s distPeak=%.2f forstAntal=%u",
+                  ok ? "OK" : "FAIL", f.distPeak, f.distCount);
+    slog(m);
+    return ok;
+}
+
+bool scenarioMagPulse() {
+    MagAnalytics an;
+    std::vector<MagSample> v;
+    for (int i = 0; i < 300; ++i) {  // 6 s, feltpuls 1.2 Hz = 72 slag/min på x-aksen
+        const double t = i / 50.0;
+        v.push_back({t, 50.0 + 20.0 * std::sin(2.0 * 3.14159265358979323846 * 1.2 * t), 0.0, 40.0});
+    }
+    MagFrame f;
+    for (const MagSample& s : v) f = an.push(s);
+    const bool ok = f.bpm >= 66.0 && f.bpm <= 78.0 && f.bpmConf >= 0.35;
+    char m[200];
+    std::snprintf(m, sizeof m, "scenarie=mag-puls-72 %s bpm=%.1f konf=%.2f", ok ? "OK" : "FAIL",
+                  f.bpm, f.bpmConf);
+    slog(m);
+    return ok;
+}
+
+bool scenarioIioMag() {
+    char root[128];
+    std::snprintf(root, sizeof root, "/tmp/skyggelund-iio-mag-selftest-%d",
+                  static_cast<int>(::getpid()));
+    const std::string dev = std::string(root) + "/iio:device0";
+    ::mkdir(root, 0755);
+    ::mkdir(dev.c_str(), 0755);
+    const auto wr = [&](const char* name, const char* val) {
+        FILE* f = std::fopen((dev + "/" + name).c_str(), "w");
+        if (f) {
+            std::fputs(val, f);
+            std::fclose(f);
+        }
+    };
+    wr("in_mag_x_raw", "10\n");
+    wr("in_mag_y_raw", "-20\n");
+    wr("in_mag_z_raw", "40\n");
+    wr("in_mag_scale", "0.5\n");  // rå*skala leveres — ingen autokalibrering for mag
+    bool ok = false;
+    {
+        auto src = makeIioMagSource(root);
+        if (!src->open()) {
+            slog("scenarie=iio-mag FAIL (open — ingen fake iio:device)");
+        } else {
+            MagSample s{};
+            int count = 0;
+            while (count < 130) {
+                if (src->read(s, 50)) ++count;
+                else ::usleep(2000);
+            }
+            src->close();
+            // forvent rå*scale: x=10*0.5=5, y=-10, z=20
+            ok = count >= 100 && approx(s.x, 5.0, 1e-6) && approx(s.y, -10.0, 1e-6) &&
+                 approx(s.z, 20.0, 1e-6);
+            char m[220];
+            std::snprintf(m, sizeof m, "scenarie=iio-mag %s antal=%d x=%.2f y=%.2f z=%.2f (rå*scale)",
+                          ok ? "OK" : "FAIL", count, s.x, s.y, s.z);
+            slog(m);
+        }
+    }
+    for (const char* n : {"in_mag_x_raw", "in_mag_y_raw", "in_mag_z_raw", "in_mag_scale"})
+        ::unlink((dev + "/" + n).c_str());
+    ::rmdir(dev.c_str());
+    ::rmdir(root);
+    return ok;
+}
+
+bool scenarioGracefulMag() {
+    // sensord-mag uden systembus/libdbus skal fejle PÆNT, aldrig crashe.
+    auto src = makeSensordMagSource();
+    const bool opened = src->open();
+    if (opened) {
+        MagSample s{};
+        src->read(s, 500);
+        slog("scenarie=sensord-mag OK (tilgængelig her — læste prøve)");
+    } else {
+        slog("scenarie=sensord-mag OK (ikke tilgængelig i dette miljø — graceful, ingen crash)");
+    }
+    src->close();
+    return true;
+}
+
 }  // namespace
 
 bool runSelfTest() {
     slog("starter — syntetiske scenarier uden hardware");
     int pass = 0, total = 0;
-    const bool r[] = {scenarioRest(), scenarioTilt(), scenarioShake(), scenarioPulse(),
-                      scenarioEvdev(), scenarioFile(), scenarioIio(), scenarioGuard(),
-                      scenarioGraceful()};
+    const bool r[] = {scenarioRest(),  scenarioTilt(),       scenarioShake(), scenarioPulse(),
+                      scenarioEvdev(), scenarioFile(),       scenarioIio(),    scenarioGuard(),
+                      scenarioGraceful(),
+                      scenarioMagRest(), scenarioMagHeading(), scenarioMagDisturbance(),
+                      scenarioMagPulse(), scenarioIioMag(),   scenarioGracefulMag()};
     for (bool b : r) {
         ++total;
         if (b) ++pass;

@@ -13,40 +13,23 @@ namespace skyggelund::sensors {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kRad2Deg = 180.0 / kPi;
-}  // namespace
 
-AccelAnalytics::AccelAnalytics(Config cfg) : cfg_(cfg) {}
+struct PVec { double t, x, y, z; };
 
-void AccelAnalytics::reset() {
-    init_ = false;
-    lastT_ = 0.0;
-    gx_ = gy_ = gz_ = 0.0;
-    plx_ = ply_ = plz_ = 0.0;
-    lastShakeT_ = -1e9;
-    shakeWin_.clear();
-    shakeTimes_.clear();
-    pulseWin_.clear();
-    calmWin_.clear();
-    lastPulseCalcT_ = -1e9;
-    bpm_ = 0.0;
-    bpmConf_ = 0.0;
-}
-
-void AccelAnalytics::computePulse() {
-    const int n = static_cast<int>(cfg_.pulseWindowSec * cfg_.pulseGridHz);
-    if (n < 8 || pulseWin_.size() < 2) {
-        bpm_ = 0.0;
-        bpmConf_ = 0.0;
+// Fælles puls-estimat (autokorrelation pr. akse på uniformt gitter) — bruges af
+// både AccelAnalytics (lineær bevægelse) og MagAnalytics (magnetfelt).
+void pulseFromSeries(const std::vector<PVec>& w, double windowSec, int gridHz, double minHz,
+                     double maxHz, double minConf, double& bpm, double& conf) {
+    const int n = static_cast<int>(windowSec * gridHz);
+    if (n < 8 || w.size() < 2) {
+        bpm = 0.0;
+        conf = 0.0;
         return;
     }
-    // kopiér vinduet i logisk rækkefølge (computePulse kører kun hver 0.25 s — ikke hot path)
-    std::vector<VecPt> w;
-    w.reserve(pulseWin_.size());
-    pulseWin_.forEach([&](const VecPt& p) { w.push_back(p); });
-    const double hz = static_cast<double>(cfg_.pulseGridHz);
+    const double hz = static_cast<double>(gridHz);
     const double t0 = w.front().t;
-    // Resample hver akse af den SIGNEDE lineære acceleration til uniformt gitter
-    // (størrelsen |lin| ville fordoble frekvensen, derfor pr. akse).
+    // Resample hver akse af den SIGNEDE serie til uniformt gitter (|lin| ville
+    // fordoble frekvensen, derfor pr. akse).
     std::vector<double> g(static_cast<size_t>(n) * 3, 0.0);
     for (size_t i = 0; i + 1 < w.size(); ++i) {
         const double ta = w[i].t, tb = w[i + 1].t;
@@ -58,15 +41,15 @@ void AccelAnalytics::computePulse() {
         const double va[3] = {w[i].x, w[i].y, w[i].z};
         const double vb[3] = {w[i + 1].x, w[i + 1].y, w[i + 1].z};
         for (int k = ia; k <= ib; ++k) {
-            double w = (t0 + k / hz - ta) / (tb - ta);
-            if (w < 0.0) w = 0.0;
-            if (w > 1.0) w = 1.0;
+            double wt = (t0 + k / hz - ta) / (tb - ta);
+            if (wt < 0.0) wt = 0.0;
+            if (wt > 1.0) wt = 1.0;
             for (int axis = 0; axis < 3; ++axis)
-                g[static_cast<size_t>(k) * 3 + axis] = va[axis] + w * (vb[axis] - va[axis]);
+                g[static_cast<size_t>(k) * 3 + axis] = va[axis] + wt * (vb[axis] - va[axis]);
         }
     }
-    int kMin = static_cast<int>(hz / cfg_.pulseMaxHz);
-    int kMax = static_cast<int>(hz / cfg_.pulseMinHz);
+    int kMin = static_cast<int>(hz / maxHz);
+    int kMax = static_cast<int>(hz / minHz);
     if (kMin < 1) kMin = 1;
     if (kMax > n - 2) kMax = n - 2;
     double best = 0.0;
@@ -93,13 +76,40 @@ void AccelAnalytics::computePulse() {
             }
         }
     }
-    if (bestK > 0 && best >= cfg_.bpmMinConf) {
-        bpm_ = 60.0 * hz / bestK;
-        bpmConf_ = best;
+    if (bestK > 0 && best >= minConf) {
+        bpm = 60.0 * hz / bestK;
+        conf = best;
     } else {
-        bpm_ = 0.0;
-        bpmConf_ = best;
+        bpm = 0.0;
+        conf = best;
     }
+}
+}  // namespace
+
+AccelAnalytics::AccelAnalytics(Config cfg) : cfg_(cfg) {}
+
+void AccelAnalytics::reset() {
+    init_ = false;
+    lastT_ = 0.0;
+    gx_ = gy_ = gz_ = 0.0;
+    plx_ = ply_ = plz_ = 0.0;
+    lastShakeT_ = -1e9;
+    shakeWin_.clear();
+    shakeTimes_.clear();
+    pulseWin_.clear();
+    calmWin_.clear();
+    lastPulseCalcT_ = -1e9;
+    bpm_ = 0.0;
+    bpmConf_ = 0.0;
+}
+
+void AccelAnalytics::computePulse() {
+    // kopiér vinduet i logisk rækkefølge (computePulse kører kun hver 0.25 s — ikke hot path)
+    std::vector<PVec> w;
+    w.reserve(pulseWin_.size());
+    pulseWin_.forEach([&](const VecPt& p) { w.push_back({p.t, p.x, p.y, p.z}); });
+    pulseFromSeries(w, cfg_.pulseWindowSec, cfg_.pulseGridHz, cfg_.pulseMinHz, cfg_.pulseMaxHz,
+                    cfg_.bpmMinConf, bpm_, bpmConf_);
 }
 
 Frame AccelAnalytics::push(const AccelSample& s) {
@@ -179,6 +189,101 @@ Frame AccelAnalytics::push(const AccelSample& s) {
     }
 
     pulseWin_.push({s.t, f.lx, f.ly, f.lz});
+    while (!pulseWin_.empty() && s.t - pulseWin_.front().t > cfg_.pulseWindowSec) pulseWin_.popFront();
+    if (s.t - lastPulseCalcT_ >= 0.25 && !pulseWin_.empty() &&
+        s.t - pulseWin_.front().t >= 3.0) {
+        lastPulseCalcT_ = s.t;
+        computePulse();
+    }
+    f.bpm = bpm_;
+    f.bpmConf = bpmConf_;
+    return f;
+}
+
+// ---------------------------------------------------------------------------
+//  MagAnalytics — generiske afledte mål for rå magnetometer-prøver.
+//  Ingen nord-retning fortolkes her; headingDeg er rå atan2(y, x).
+// ---------------------------------------------------------------------------
+MagAnalytics::MagAnalytics(Config cfg) : cfg_(cfg) {}
+
+void MagAnalytics::reset() {
+    init_ = false;
+    lastT_ = 0.0;
+    smooth_ = 0.0;
+    prevMag_ = 0.0;
+    lastDistT_ = -1e9;
+    distWin_.clear();
+    distTimes_.clear();
+    pulseWin_.clear();
+    calmWin_.clear();
+    lastPulseCalcT_ = -1e9;
+    bpm_ = 0.0;
+    bpmConf_ = 0.0;
+}
+
+void MagAnalytics::computePulse() {
+    std::vector<PVec> w;
+    w.reserve(pulseWin_.size());
+    pulseWin_.forEach([&](const VecPt& p) { w.push_back({p.t, p.x, p.y, p.z}); });
+    pulseFromSeries(w, cfg_.pulseWindowSec, cfg_.pulseGridHz, cfg_.pulseMinHz, cfg_.pulseMaxHz,
+                    cfg_.bpmMinConf, bpm_, bpmConf_);
+}
+
+MagFrame MagAnalytics::push(const MagSample& s) {
+    MagFrame f;
+    f.t = s.t;
+    f.x = s.x;
+    f.y = s.y;
+    f.z = s.z;
+    f.mag = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z);
+    f.headingDeg = std::atan2(s.y, s.x) * kRad2Deg;
+
+    if (!init_) {
+        smooth_ = f.mag;
+        prevMag_ = f.mag;
+        init_ = true;
+        lastT_ = s.t;
+    } else {
+        double dt = s.t - lastT_;
+        if (dt < 1e-4) dt = 1e-4;
+        if (dt > 0.5) dt = 0.5;
+        const double alpha = 1.0 - std::exp(-dt / cfg_.smoothTauSec);
+        smooth_ += alpha * (f.mag - smooth_);
+        f.jerk = std::fabs(f.mag - prevMag_) / dt;
+        prevMag_ = f.mag;
+        lastT_ = s.t;
+    }
+    f.smooth = smooth_;
+
+    const double dev = std::fabs(f.mag - smooth_);
+    distWin_.push({s.t, dev});
+    while (!distWin_.empty() && s.t - distWin_.front().t > cfg_.distWindowSec) distWin_.popFront();
+    f.distPeak = 0.0;
+    distWin_.forEach([&](const Pt& p) { f.distPeak = std::max(f.distPeak, p.v); });
+    if (dev > cfg_.distThreshold && s.t - lastDistT_ > cfg_.distRefractorySec) {
+        distTimes_.push(s.t);
+        lastDistT_ = s.t;
+    }
+    while (!distTimes_.empty() && s.t - distTimes_.front() > cfg_.distWindowSec)
+        distTimes_.popFront();
+    f.distCount = static_cast<unsigned>(distTimes_.size());
+
+    calmWin_.push({s.t, f.mag});
+    while (!calmWin_.empty() && s.t - calmWin_.front().t > cfg_.calmWindowSec) calmWin_.popFront();
+    if (calmWin_.size() >= 5) {
+        double mean = 0.0;
+        calmWin_.forEach([&](const Pt& p) { mean += p.v; });
+        mean /= static_cast<double>(calmWin_.size());
+        double var = 0.0;
+        calmWin_.forEach([&](const Pt& p) { var += (p.v - mean) * (p.v - mean); });
+        const double sd = std::sqrt(var / static_cast<double>(calmWin_.size()));
+        const double cv = mean > 1e-9 ? sd / mean : 0.0;
+        f.calm = 1.0 / (1.0 + 10.0 * cv);
+    } else {
+        f.calm = 1.0;
+    }
+
+    pulseWin_.push({s.t, s.x, s.y, s.z});
     while (!pulseWin_.empty() && s.t - pulseWin_.front().t > cfg_.pulseWindowSec) pulseWin_.popFront();
     if (s.t - lastPulseCalcT_ >= 0.25 && !pulseWin_.empty() &&
         s.t - pulseWin_.front().t >= 3.0) {

@@ -8,9 +8,9 @@
 %define debug_package %{nil}
 
 Name:           skyggelund-smoke
-Version:        1.0.0
+Version:        1.1.0
 Release:        1
-Summary:        Dual-Path røgtest + sensor-lag (accelerometer) for Skyggelund Saga på Fastgrundr
+Summary:        Dual-Path røgtest + sensor-lag (accelerometer + magnetometer) for Skyggelund Saga på Fastgrundr
 License:        GPL-3.0-or-later
 URL:            https://github.com/storefyr/Fastgrundr
 Source0:        %{name}-%{version}.tar.gz
@@ -29,9 +29,10 @@ Wayland) med et portrætvindue, dyb jordbrun baggrund og en bevægelig
 prototype-karakter ved stabilt 60 FPS.
 
 Indeholder også sensor-laget (sensors/) og CLI'en skyggelund-sensor-check:
-accelerometer-data fra sensord (system-D-Bus, i isoleret child-proces) eller
-evdev, i g-enheder, med generiske afledte mål (hældning, ryk, puls, rolighed)
-plus --selftest uden hardware.
+accelerometer-data (i g) og rå magnetometer-data (kompas) fra sensord
+(system-D-Bus, i isoleret child-proces), IIO/sysfs eller evdev, med generiske
+afledte mål (hældning, ryk, puls, rolighed, feltstyrke, forstyrrelser, heading)
+plus --selftest uden hardware (--mag vælger magnetometer).
 
 %prep
 %setup -q -n %{name}-%{version}

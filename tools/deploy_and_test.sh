@@ -111,6 +111,10 @@ scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-selftest.log" "$LOCAL_LOG_DIR/sens
 scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-selftest.exit" "$LOCAL_LOG_DIR/sensor-selftest.exit"
 scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-run.log" "$LOCAL_LOG_DIR/sensor-run.log"
 scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-run.exit" "$LOCAL_LOG_DIR/sensor-run.exit"
+ssh $SSH_OPTS "$JOLLA_HOST" \
+    "'$REMOTE_SENSOR' --mag --source auto --duration 10 > '$REMOTE_DIR/sensor-mag-run.log' 2>&1; echo \\$? > '$REMOTE_DIR/sensor-mag-run.exit'"
+scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-mag-run.log" "$LOCAL_LOG_DIR/sensor-mag-run.log"
+scp $SSH_OPTS "$JOLLA_HOST:$REMOTE_DIR/sensor-mag-run.exit" "$LOCAL_LOG_DIR/sensor-mag-run.exit"
 log OK "Sensor-logs hentet: $LOCAL_LOG_DIR/sensor-*.log"
 
 # --- 4. Analyse og rapport -------------------------------------------------------

@@ -9,13 +9,14 @@
 //
 //  Brug:
 //    skyggelund-sensor-check --selftest
-//    skyggelund-sensor-check [--source auto|sensord|evdev|file:STI]
+//    skyggelund-sensor-check [--mag] [--source auto|sensord|iio|evdev|file:STI]
 //                            [--device /dev/input/eventN] [--loop]
 //                            [--duration SEK] [--print-hz HZ]
 //
+//  --mag vælger magnetometer (kompas, rå værdier) i stedet for accelerometer.
 //  Selvtest kører syntetiske scenarier (ingen hardware nødvendig) og logger
 //  "[sensor-selftest] OK ...". Live-kørsel logger én "[sensor] kilde=..."-linje
-//  og så "[accel] ..." pr. print-interval samt "[sensor] slut ..." til sidst.
+//  og så "[accel] ..." / "[mag] ..." pr. print-interval samt "[sensor] slut ...".
 // ============================================================================
 #include <sensors/sensors.hpp>
 
@@ -36,6 +37,9 @@ using skyggelund::sensors::AccelAnalytics;
 using skyggelund::sensors::AccelSample;
 using skyggelund::sensors::Frame;
 using skyggelund::sensors::IAccelSource;
+using skyggelund::sensors::IMagSource;
+using skyggelund::sensors::MagAnalytics;
+using skyggelund::sensors::MagSample;
 
 volatile sig_atomic_t g_stop = 0;
 void onStop(int) { g_stop = 1; }
@@ -49,9 +53,10 @@ void usage() {
     std::fprintf(stderr,
                  "Brug:\n"
                  "  skyggelund-sensor-check --selftest\n"
-                 "  skyggelund-sensor-check [--source auto|sensord|iio|evdev|file:STI]\n"
+                 "  skyggelund-sensor-check [--mag] [--source auto|sensord|iio|evdev|file:STI]\n"
                  "                          [--device /dev/input/eventN] [--loop]\n"
-                 "                          [--duration SEK (0 = uendeligt)] [--print-hz HZ]\n");
+                 "                          [--duration SEK (0 = uendeligt)] [--print-hz HZ]\n"
+                 "  --mag = magnetometer (rå værdier) i stedet for accelerometer\n");
 }
 
 double nowSec() {
@@ -68,6 +73,7 @@ int main(int argc, char** argv) {
     double printHz = 10.0;
     bool loop = false;
     bool selftest = false;
+    bool mag = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -79,6 +85,7 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--selftest") selftest = true;
+        else if (a == "--mag") mag = true;
         else if (a == "--source") source = need("--source");
         else if (a == "--device") device = need("--device");
         else if (a == "--duration") duration = std::atof(need("--duration"));
@@ -94,6 +101,69 @@ int main(int argc, char** argv) {
 
     if (selftest) {
         return skyggelund::sensors::runSelfTest() ? 0 : 1;
+    }
+
+    ::signal(SIGTERM, onStop);
+    ::signal(SIGINT, onStop);
+
+    if (mag) {
+        std::unique_ptr<IMagSource> src;
+        if (source == "auto") {
+            src = skyggelund::sensors::makeAutoMagSource();
+        } else if (source == "sensord") {
+            src = skyggelund::sensors::makeSensordMagSource();
+            if (src && !src->open()) { src->close(); src = nullptr; }
+        } else if (source == "iio") {
+            src = skyggelund::sensors::makeIioMagSource();
+            if (src && !src->open()) { src->close(); src = nullptr; }
+        } else if (source.rfind("file:", 0) == 0) {
+            src = skyggelund::sensors::makeFileMagSource(source.substr(5), loop);
+            if (src && !src->open()) { src->close(); src = nullptr; }
+        } else {
+            std::fprintf(stderr, "Ukendt --source for --mag: %s (auto|sensord|iio|file:STI)\n",
+                         source.c_str());
+            return 2;
+        }
+        if (!src) {
+            log("FATAL", "ingen mag-kilde tilgængelig (prøvede sensord + iio)");
+            return 2;
+        }
+        log("INFO", "kilde=" + src->name() + " detalje=" + src->detail() + " sensor=mag");
+
+        MagAnalytics analytics;
+        const double start = nowSec();
+        unsigned long long n = 0;
+        double magSum = 0.0;
+        const unsigned long long printEvery =
+            printHz > 0.0 ? static_cast<unsigned long long>(std::max(1.0, 50.0 / printHz)) : 1;
+        while (!g_stop) {
+            if (duration > 0.0 && nowSec() - start >= duration) break;
+            MagSample s{};
+            if (!src->read(s, 100)) {
+                if (src->name() == "file" && !loop) break;
+                ::usleep(2000);
+                continue;
+            }
+            const auto f = analytics.push(s);
+            ++n;
+            magSum += f.mag;
+            if (n % printEvery == 0 || n == 1) {
+                std::fprintf(stderr,
+                             "[mag] n=%llu t=%.3f x=%.2f y=%.2f z=%.2f mag=%.2f smooth=%.2f "
+                             "ryk=%.2f forst=%.2f forstAntal=%u bpm=%.0f konf=%.2f ro=%.2f heading=%.1f\n",
+                             n, f.t, f.x, f.y, f.z, f.mag, f.smooth, f.jerk, f.distPeak,
+                             f.distCount, f.bpm, f.bpmConf, f.calm, f.headingDeg);
+                std::fflush(stderr);
+            }
+        }
+        src->close();
+        const double secs = nowSec() - start;
+        char m[256];
+        std::snprintf(m, sizeof m,
+                      "slut samples=%llu sekunder=%.1f gennemsnitlig_mag=%.3f kilde=%s sensor=mag",
+                      n, secs, n > 0 ? magSum / static_cast<double>(n) : 0.0, src->name().c_str());
+        log("INFO", m);
+        return 0;
     }
 
     std::unique_ptr<IAccelSource> src;
@@ -121,9 +191,6 @@ int main(int argc, char** argv) {
         return 2;
     }
     log("INFO", "kilde=" + src->name() + " detalje=" + src->detail());
-
-    ::signal(SIGTERM, onStop);
-    ::signal(SIGINT, onStop);
 
     AccelAnalytics analytics;
     const double start = nowSec();

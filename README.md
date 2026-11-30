@@ -9,8 +9,9 @@ kun i en isoleret child-proces, så et driver-crash aldrig kan crashe spillet.
 
 ## Repository-struktur
 
-- `sensors/` — sensor-lag (accelerometer): kilder (sensord via system-D-Bus i isoleret
-  child-proces, evdev, fil) + generisk analytik (hældning, ryk, puls, rolighed) + selftest.
+- `sensors/` — sensor-lag (accelerometer + magnetometer/kompas): kilder (sensord via
+  system-D-Bus i isoleret child-proces, iio/sysfs, evdev, fil) + generisk analytik
+  (hældning, ryk, puls, rolighed, feltstyrke, forstyrrelser, heading) + selftest.
   Statisk bibliotek `libskyggelund_sensors.a`, ingen eksterne afhængigheder (libdbus dlopen'es)
 - `smoke/dual-path/` — "Dual-Path røgtest": portrætvindue, jordbrun baggrund,
   bevægelig prototype-karakter ved berøring, 60 FPS, hardware-probe + software-fallback
@@ -33,7 +34,7 @@ kun i en isoleret child-proces, så et driver-crash aldrig kan crashe spillet.
 cmake -S . -B build-native && cmake --build build-native
 # Kun sensor-check (ingen SDL2 nødvendig):
 cmake -S smoke/sensor-check -B build-sensor && cmake --build build-sensor
-./build-sensor/skyggelund-sensor-check --selftest   # "[sensor-selftest] OK scenarier=8/8"
+./build-sensor/skyggelund-sensor-check --selftest   # "[sensor-selftest] OK scenarier=15/15"
 
 # Cross til aarch64 uden Sailfish SDK (Debian/Ubuntu/CI):
 RPM_BUILD_CMAKE_ARGS="-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/aarch64-cross.toolchain.cmake" \
@@ -97,7 +98,7 @@ autokalibrering (m/s²/g/mg detekteres automatisk).
 
 ```sh
 # På enheden eller i CI (qemu) — syntetiske scenarier uden hardware:
-skyggelund-sensor-check --selftest          # logger "[sensor-selftest] OK scenarier=7/7"
+skyggelund-sensor-check --selftest          # logger "[sensor-selftest] OK scenarier=15/15"
 
 # Live fra hardware, 10 sekunder, 10 linjer/s på stderr:
 skyggelund-sensor-check --source auto --duration 10
@@ -111,6 +112,32 @@ skyggelund-sensor-check --source file:/tmp/optagelse.txt --loop --duration 60
 I C++ (fra Skyggelund-Saga): link `libskyggelund_sensors.a`, inkluder
 `<sensors/sensors.hpp>`, åbn en kilde med `makeAutoSource()`/`makeSensordSource()` og
 kør hver prøve gennem `AccelAnalytics::push()` → `Frame`.
+
+## Sensor-lag (magnetometer / kompas) — rå data, spillet bestemmer nord
+
+`--mag` (CLI) eller `makeAutoMagSource()`/`makeSensordMagSource()` (C++) giver **rå**
+magnetometer-prøver i kilde-enheder (sensord: typisk µT; iio: `in_mag_*_raw * in_mag_scale`)
+— ingen retning fortolkes i fundamentet. Kilder: **sensord** (system-D-Bus, samme
+isolerede child-proces + zombie-fri lukning som accelerometeret; properties prøves i
+rækkefølgen `rawxyz`, `xyz`, …) så **iio**, plus **file** til replay.
+
+`MagAnalytics::push()` → `MagFrame` giver samme slags generiske afledte mål:
+
+- **Feltstyrke**: `mag` (|m|), `smooth` (EMA-udjævnet), `jerk` (|d mag/dt|)
+- **Kompas/orientering**: `headingDeg` = rå `atan2(y, x)` i grader for en fladt liggende
+  enhed — hvad der er "nord" og hvordan telefonen holdes, bestemmer spillet selv
+- **Forstyrrelser** (metal i nærheden): `distPeak`/`distCount` over et 0.6 s vindue
+- **Rytmisk puls**: `bpm`/`bpmConf` (48–150 slag/min via autokorrelation, samme algoritme som accel)
+- **Rolighed**: `calm` (0..1 ud fra relativ varians af feltstyrken)
+
+```sh
+skyggelund-sensor-check --selftest          # "[sensor-selftest] OK scenarier=15/15" (accel + mag)
+skyggelund-sensor-check --mag --source auto --duration 10     # live kompas, rå værdier
+skyggelund-sensor-check --mag --source file:/tmp/mag.txt --loop
+```
+
+I C++: `makeAutoMagSource()` / `makeFileMagSource(sti, loop)` → `IMagSource`, og
+`MagAnalytics::push(MagSample)` → `MagFrame`.
 
 ## Fra en ekstern maskine (SSH) — alternativ til on-device
 

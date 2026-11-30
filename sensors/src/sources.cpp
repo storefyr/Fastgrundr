@@ -41,17 +41,16 @@ bool containsNoCase(const std::string& hay, const std::string& needle) {
 }
 
 // ---------------------------------------------------------------------------
-//  FileSource — tekstlinjer "t x y z" (4 kolonner) eller "x y z" (3 kolonner,
+//  LineFileSource — tekstlinjer "t x y z" (4 kolonner) eller "x y z" (3 kolonner,
 //  t = løbenummer / 50 s). '#' starter en kommentar. loop=true: spring tilbage
-//  til filstart ved EOF (replay).
+//  til filstart ved EOF (replay). Fælles for accel- og mag-filkilder.
 // ---------------------------------------------------------------------------
-class FileSource : public IAccelSource {
+class LineFileSource {
 public:
-    FileSource(std::string path, bool loop) : path_(std::move(path)), loop_(loop) {}
-    std::string name() const override { return "file"; }
-    std::string detail() const override { return path_ + (loop_ ? " (loop)" : ""); }
+    LineFileSource(std::string path, bool loop) : path_(std::move(path)), loop_(loop) {}
+    std::string detail() const { return path_ + (loop_ ? " (loop)" : ""); }
 
-    bool open() override {
+    bool openBase() {
         fd_ = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd_ < 0) {
             log("WARN", "file: kan ikke åbne " + path_ + ": " + std::strerror(errno));
@@ -60,7 +59,7 @@ public:
         return true;
     }
 
-    bool read(AccelSample& out, int timeoutMs) override {
+    bool readRaw(double& t, double& x, double& y, double& z, int timeoutMs) {
         if (fd_ < 0) return false;
         for (;;) {
             const size_t nl = buf_.find('\n');
@@ -70,8 +69,8 @@ public:
                 if (line.empty() || line[0] == '#') continue;
                 double a = 0, b = 0, c = 0, d = 0;
                 const int got = std::sscanf(line.c_str(), "%lf %lf %lf %lf", &a, &b, &c, &d);
-                if (got == 4) { out = {a, b, c, d}; return true; }
-                if (got == 3) { out = {seq_ / 50.0, a, b, c}; ++seq_; return true; }
+                if (got == 4) { t = a; x = b; y = c; z = d; return true; }
+                if (got == 3) { t = seq_ / 50.0; x = a; y = b; z = c; ++seq_; return true; }
                 continue;  // ugyldig linje — spring videre
             }
             struct pollfd pfd { fd_, POLLIN, 0 };
@@ -96,16 +95,46 @@ public:
         }
     }
 
-    void close() override {
+    void closeBase() {
         if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
     }
 
-private:
+protected:
     std::string path_;
     bool loop_;
     int fd_ = -1;
     std::string buf_;
     unsigned long long seq_ = 0;
+};
+
+class FileSource : public LineFileSource, public IAccelSource {
+public:
+    FileSource(std::string path, bool loop) : LineFileSource(std::move(path), loop) {}
+    std::string name() const override { return "file"; }
+    std::string detail() const override { return LineFileSource::detail(); }
+    bool open() override { return openBase(); }
+    bool read(AccelSample& out, int timeoutMs) override {
+        double t, x, y, z;
+        if (!readRaw(t, x, y, z, timeoutMs)) return false;
+        out = {t, x, y, z};
+        return true;
+    }
+    void close() override { closeBase(); }
+};
+
+class FileMagSource : public LineFileSource, public IMagSource {
+public:
+    FileMagSource(std::string path, bool loop) : LineFileSource(std::move(path), loop) {}
+    std::string name() const override { return "file"; }
+    std::string detail() const override { return LineFileSource::detail(); }
+    bool open() override { return openBase(); }
+    bool read(MagSample& out, int timeoutMs) override {
+        double t, x, y, z;
+        if (!readRaw(t, x, y, z, timeoutMs)) return false;
+        out = {t, x, y, z};
+        return true;
+    }
+    void close() override { closeBase(); }
 };
 
 // ---------------------------------------------------------------------------
@@ -263,6 +292,10 @@ std::unique_ptr<IAccelSource> makeFileSource(const std::string& path, bool loop)
     return std::unique_ptr<IAccelSource>(new FileSource(path, loop));
 }
 
+std::unique_ptr<IMagSource> makeFileMagSource(const std::string& path, bool loop) {
+    return std::unique_ptr<IMagSource>(new FileMagSource(path, loop));
+}
+
 std::unique_ptr<IAccelSource> makeEvdevSource(const std::string& device) {
     return std::unique_ptr<IAccelSource>(new EvdevSource(device));
 }
@@ -279,6 +312,19 @@ std::unique_ptr<IAccelSource> makeAutoSource() {
         s->close();
     }
     if (auto s = makeEvdevSource()) {
+        if (s->open()) return s;
+        s->close();
+    }
+    return nullptr;
+}
+
+std::unique_ptr<IMagSource> makeAutoMagSource() {
+    // Kompas: sensord (system-D-Bus) først, så IIO/sysfs (in_mag_*).
+    if (auto s = makeSensordMagSource()) {
+        if (s->open()) return s;
+        s->close();
+    }
+    if (auto s = makeIioMagSource()) {
         if (s->open()) return s;
         s->close();
     }

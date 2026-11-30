@@ -47,13 +47,17 @@ bool exists(const std::string& path) {
     return ::access(path.c_str(), R_OK) == 0;
 }
 
-class IioSource : public IAccelSource {
+// Fælles IIO-parent: prefix "in_accel" (autokalibreres til g) eller "in_mag"
+// (rå værdier, raw*scale). open() kører altid i bevogtet child (runGuarded),
+// read() er ikke-blokerende (min. 10 ms mellem læsninger).
+class IioSourceBase {
 public:
-    explicit IioSource(std::string root) : root_(std::move(root)) {}
-    std::string name() const override { return "iio"; }
-    std::string detail() const override { return devDir_; }
+    IioSourceBase(std::string root, std::string prefix, bool autoscale)
+        : root_(std::move(root)), prefix_(std::move(prefix)), autoscale_(autoscale) {}
 
-    bool open() override {
+    std::string detail() const { return devDir_; }
+
+    bool openBase() {
         if (root_.empty()) {
             const char* env = ::getenv("SKYGGELUND_IIO_ROOT");
             root_ = env ? env : "/sys/bus/iio/devices";
@@ -69,7 +73,7 @@ public:
         int rawMode = 1;
         char dirBuf[512] = {0};
         if (std::sscanf(result.c_str(), "%511s %d", dirBuf, &rawMode) < 1 || dirBuf[0] == '\0') {
-            log("WARN", "iio: fandt ingen iio:device* med in_accel_{x,y,z} i " + root_);
+            log("WARN", "iio: fandt ingen iio:device* med " + prefix_ + "_{x,y,z} i " + root_);
             return false;
         }
         devDir_ = dirBuf;
@@ -78,44 +82,49 @@ public:
         return true;
     }
 
-    bool read(AccelSample& out, int timeoutMs) override {
-        // Kontrakt: ikke-blokerende — read() sover ALDRIG. Hvis der kaldes igen inden
-        // for min-intervallet, returneres false med det samme; pacing ligger hos kalderen.
-        (void)timeoutMs;
-        const double t = nowSec();
-        if (t - lastRead_ < 0.010) return false;
-        lastRead_ = t;
+    // Kontrakt: ikke-blokerende — readRaw() sover ALDRIG. Hvis der kaldes igen inden
+    // for min-intervallet, returneres false med det samme; pacing ligger hos kalderen.
+    bool readRaw(double& t, double& x, double& y, double& z) {
+        const double now = nowSec();
+        if (now - lastRead_ < 0.010) return false;
+        lastRead_ = now;
         const char* suffix = rawMode_ ? "_raw" : "_input";
         double rx = 0, ry = 0, rz = 0, scale = 1.0;
-        const std::string sx = devDir_ + "/in_accel_x" + suffix;
-        const std::string sy = devDir_ + "/in_accel_y" + suffix;
-        const std::string sz = devDir_ + "/in_accel_z" + suffix;
+        const std::string sx = devDir_ + "/" + prefix_ + "_x" + suffix;
+        const std::string sy = devDir_ + "/" + prefix_ + "_y" + suffix;
+        const std::string sz = devDir_ + "/" + prefix_ + "_z" + suffix;
         if (!readFileDouble(sx, rx) || !readFileDouble(sy, ry) || !readFileDouble(sz, rz))
             return false;
         if (rawMode_) {
-            if (!readFileDouble(devDir_ + "/in_accel_scale", scale))
-                readFileDouble(devDir_ + "/in_accel_x_scale", scale);
+            if (!readFileDouble(devDir_ + "/" + prefix_ + "_scale", scale))
+                readFileDouble(devDir_ + "/" + prefix_ + "_x_scale", scale);
             if (scale <= 0.0) scale = 1.0;
         }
-        const double x = rx * scale, y = ry * scale, z = rz * scale;
-        const double mag = std::sqrt(x * x + y * y + z * z);
-        scaler_.add(mag);
-        if (scaler_.calibrated() && !calibLogged_) {
-            calibLogged_ = true;
-            char m[160];
-            std::snprintf(m, sizeof m,
-                          "iio autokalibrering: median |v|=%.4f -> skala=%.8f (-> g)",
-                          scaler_.lastMedian(), scaler_.scale());
-            log("INFO", m);
+        const double vx = rx * scale, vy = ry * scale, vz = rz * scale;
+        double s = 1.0;
+        if (autoscale_) {
+            const double mag = std::sqrt(vx * vx + vy * vy + vz * vz);
+            scaler_.add(mag);
+            if (scaler_.calibrated() && !calibLogged_) {
+                calibLogged_ = true;
+                char m[160];
+                std::snprintf(m, sizeof m,
+                              "iio autokalibrering: median |v|=%.4f -> skala=%.8f (-> g)",
+                              scaler_.lastMedian(), scaler_.scale());
+                log("INFO", m);
+            }
+            s = scaler_.scale();
         }
-        const double s = scaler_.scale();
-        out = {lastRead_, x * s, y * s, z * s};
+        t = lastRead_;
+        x = vx * s;
+        y = vy * s;
+        z = vz * s;
         return true;
     }
 
-    void close() override {}
+    void closeBase() {}
 
-private:
+protected:
     // Kører inde i runGuarded-child'en: skriver "<dir> <rawMode>\n" på fd.
     void scanTo(int fd) const {
         DIR* d = ::opendir(root_.c_str());
@@ -125,12 +134,12 @@ private:
             const std::string n = e->d_name;
             if (n.rfind("iio:device", 0) != 0) continue;
             const std::string dir = root_ + "/" + n;
-            const bool hasRaw =
-                exists(dir + "/in_accel_x_raw") && exists(dir + "/in_accel_y_raw") &&
-                exists(dir + "/in_accel_z_raw");
-            const bool hasInput =
-                exists(dir + "/in_accel_x_input") && exists(dir + "/in_accel_y_input") &&
-                exists(dir + "/in_accel_z_input");
+            const bool hasRaw = exists(dir + "/" + prefix_ + "_x_raw") &&
+                                exists(dir + "/" + prefix_ + "_y_raw") &&
+                                exists(dir + "/" + prefix_ + "_z_raw");
+            const bool hasInput = exists(dir + "/" + prefix_ + "_x_input") &&
+                                  exists(dir + "/" + prefix_ + "_y_input") &&
+                                  exists(dir + "/" + prefix_ + "_z_input");
             if (hasRaw || hasInput) {
                 ::dprintf(fd, "%s %d\n", dir.c_str(), hasRaw ? 1 : 0);
                 break;
@@ -140,6 +149,8 @@ private:
     }
 
     std::string root_;
+    std::string prefix_;
+    bool autoscale_;
     std::string devDir_;
     bool rawMode_ = true;
     bool calibLogged_ = false;
@@ -147,10 +158,46 @@ private:
     detail::AutoScaler scaler_;
 };
 
+class IioSource : public IioSourceBase, public IAccelSource {
+public:
+    explicit IioSource(std::string root) : IioSourceBase(std::move(root), "in_accel", true) {}
+    std::string name() const override { return "iio"; }
+    std::string detail() const override { return devDir_; }
+    bool open() override { return openBase(); }
+    bool read(AccelSample& out, int timeoutMs) override {
+        (void)timeoutMs;
+        double t, x, y, z;
+        if (!readRaw(t, x, y, z)) return false;
+        out = {t, x, y, z};
+        return true;
+    }
+    void close() override { closeBase(); }
+};
+
+class IioMagSource : public IioSourceBase, public IMagSource {
+public:
+    explicit IioMagSource(std::string root) : IioSourceBase(std::move(root), "in_mag", false) {}
+    std::string name() const override { return "iio"; }
+    std::string detail() const override { return devDir_ + " (in_mag rå*scale)"; }
+    bool open() override { return openBase(); }
+    bool read(MagSample& out, int timeoutMs) override {
+        (void)timeoutMs;
+        double t, x, y, z;
+        if (!readRaw(t, x, y, z)) return false;
+        out = {t, x, y, z};
+        return true;
+    }
+    void close() override { closeBase(); }
+};
+
 }  // namespace
 
 std::unique_ptr<IAccelSource> makeIioSource(const std::string& root) {
     return std::unique_ptr<IAccelSource>(new IioSource(root));
+}
+
+std::unique_ptr<IMagSource> makeIioMagSource(const std::string& root) {
+    return std::unique_ptr<IMagSource>(new IioMagSource(root));
 }
 
 }  // namespace skyggelund::sensors
