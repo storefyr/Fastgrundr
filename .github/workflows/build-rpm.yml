@@ -78,7 +78,8 @@ jobs:
 
       - name: Valider RPM (arkitektur + ELF-maskine + launcher-filer)
         run: |
-          RPM_FILE="$(ls build/*.aarch64.rpm)"
+          # build/ kan indeholde flere RPM'er (alle committes) — vælg nyeste
+          RPM_FILE="$(ls -t build/*.aarch64.rpm | head -n 1)"
           echo "Validerer $RPM_FILE"
           rpm -qp --info "$RPM_FILE" | grep -q "Architecture: aarch64"
           rpm -qpl "$RPM_FILE" | grep -q "/usr/bin/dual_path_smoke"
