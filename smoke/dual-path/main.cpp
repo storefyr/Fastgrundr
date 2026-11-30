@@ -384,7 +384,12 @@ int main(int /*argc*/, char** /*argv*/) {
                          SDL_MapRGB(surface->format, 38, 26, 18));
             drawNeedle(surface, fusion.frame().mag.headingDeg, kCompassR - 12, 10,
                        kRawNeedleR, kRawNeedleG, kRawNeedleB);
-            drawNeedle(surface, fusion.frame().headingDeg, kCompassR - 34, 7,
+            // Stabiliseret nål: ved næsten-lodret telefon (|pitch| ≥ 75°) er
+            // kompas ustabilt — så falder den tilbage til rå retning.
+            const double stabHeading = fusion.frame().headingTiltValid
+                                            ? fusion.frame().headingDeg
+                                            : fusion.frame().mag.headingDeg;
+            drawNeedle(surface, stabHeading, kCompassR - 34, 7,
                        kStabNeedleR, kStabNeedleG, kStabNeedleB);
             SDL_Rect hub{kCompassCx - 6, kCompassCy - 6, 12, 12};
             SDL_FillRect(surface, &hub, SDL_MapRGB(surface->format, 220, 220, 210));

@@ -340,6 +340,9 @@ void SensorFusion::pushMag(const MagSample& s) {
     // Tilt-kompensation med aktuel tyngdekrafts-EMA fra accel-analytikken.
     f_.mag = magAn_.push(s, f_.accel.gx, f_.accel.gy, f_.accel.gz);
     haveMag_ = true;
+    // Tilt-kompensation er kun veldefineret når telefonen ikke står næsten lodret
+    // (|pitch| < ~75°); ellers er kompasset i "gimbal lock" og ustabilt.
+    f_.headingTiltValid = haveAccel_ && std::fabs(f_.pitchDeg) < 75.0;
     if (haveAccel_) {
         f_.headingValid = true;
         const double raw = f_.mag.headingTiltDeg;

@@ -272,6 +272,8 @@ public:
         double rollDeg = 0.0, pitchDeg = 0.0;   // tyngdekraftsbaseret hældning
         double headingDeg = 0.0;                // STABILISERET tilt-kompenseret heading, grader
         bool headingValid = false;              // true når både accel og mag er set
+        bool headingTiltValid = false;          // false når |pitch| er for stor (næsten
+                                                // lodret telefon → kompas er ustabilt der)
     };
 
     SensorFusion() = default;

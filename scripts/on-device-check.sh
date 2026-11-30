@@ -277,37 +277,10 @@ if [ -n "$f_kilde" ] && [ "$f_samples" -ge 10 ] && [ "$SENSOR_FUSION_EXIT" != "1
     echo "[8] Live magnetometer (kompas) ... $s8"
     echo "[9] Live sensor-fusion (accel+mag) . $s9"
     echo
-    echo "--- sensor-log (kilde + første prøver) ---"
-    if [ -n "$s_uddrag" ]; then
-        echo "$s_uddrag"
-    else
-        echo "(ingen)"
-    fi
-    echo
-    echo "--- mag-log (kilde + første prøver) ---"
-    if [ -n "$m_uddrag" ]; then
-        echo "$m_uddrag"
-    else
-        echo "(ingen)"
-    fi
-    echo
-    echo "--- fusion-log (kilde + første prøver) ---"
-    if [ -n "$f_uddrag" ]; then
-        echo "$f_uddrag"
-    else
-        echo "(ingen)"
-    fi
-    echo
-    echo "--- SDL/GPU/EGL-linjer fra loggen (ACCELERATED NULL er forventet uden GPU) ---"
-    if [ -n "$gpu_linjer" ]; then
-        echo "$gpu_linjer"
-    else
-        echo "(ingen)"
-    fi
-    echo
     echo "--------------------------------------------------------------"
     echo " SAMLET RESULTAT: $resultat"
     echo "=============================================================="
+    echo " (fulde logs ligger på enheden: $SENSOR_ST_LOG $SENSOR_RUN_LOG $SENSOR_MAG_LOG $SENSOR_FUSION_LOG $RUN_LOG)"
 } > "$RAPPORT"
 
 echo
