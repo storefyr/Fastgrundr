@@ -237,11 +237,11 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
     f.y = s.y;
     f.z = s.z;
     f.mag = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z);
-    // Nål-konvention (kompasnål der viser nord på skærmen): vinkel fra skærmens
-    // top (+y) med uret = atan2(-x, y) — IKKE atan2(y, x) (feltets vinkel fra x-aksen,
-    // som er 90° forskudt). Ved flad telefon peger nålen op når toppen peger mod nord.
-    // + konfigurerbar aksekonvention; normaliseret til [0, 360)
-    double h = std::atan2(-s.x, s.y) * kRad2Deg + cfg_.headingOffsetDeg;
+    // Nål-konvention (kompasnål der viser nord på skærmen): skærm-vinkel med uret
+    // fra skærm-top = atan2(x, y) for en vektor (x=højre, y=op) i sensor-frame
+    // (skærmens højre/ op antages sensor +x/+y). Ved flad telefon peger nålen op
+    // når toppen peger mod nord. + konfigurerbar aksekonvention; [0, 360)
+    double h = std::atan2(s.x, s.y) * kRad2Deg + cfg_.headingOffsetDeg;
     h = std::fmod(h + 360.0, 360.0);
     f.headingDeg = h;
     // Tilt-kompenseret heading via vektor-projektion (robust ved ALLE vinkler,
@@ -261,10 +261,10 @@ MagFrame MagAnalytics::push(const MagSample& s, double gx, double gy, double gz)
         const double tl = std::sqrt(tx * tx + ty * ty + tz * tz);
         if (nl > 1e-9 && tl > 1e-9) {
             nx /= nl; ny /= nl; nz /= nl;
-            // øst = nord × op
-            const double ex = ny * uz - nz * uy, ey = nz * ux - nx * uz, ez = nx * uy - ny * ux;
+            // skærm-højre (vandret) = top0 × op; nål-vinkel = atan2(nord·højre, nord·top)
+            const double rx = ty * uz - tz * uy, ry = tz * ux - tx * uz, rz = tx * uy - ty * ux;
             tx /= tl; ty /= tl; tz /= tl;
-            double ht = std::atan2(tx * ex + ty * ey + tz * ez, tx * nx + ty * ny + tz * nz) *
+            double ht = std::atan2(nx * rx + ny * ry + nz * rz, tx * nx + ty * ny + tz * nz) *
                             kRad2Deg +
                         cfg_.headingOffsetDeg;
             f.headingTiltDeg = std::fmod(ht + 360.0, 360.0);

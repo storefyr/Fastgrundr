@@ -298,7 +298,7 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef SKYGGELUND_HAS_SENSORS
     std::unique_ptr<skyggelund::sensors::IAccelSource> accelSrc;
     std::unique_ptr<skyggelund::sensors::IMagSource> magSrc;
-    // Nål-konvention i biblioteket er atan2(-x, y) (vinkel fra skærm-top med uret).
+    // Nål-konvention i biblioteket er atan2(x, y) (vinkel fra skærm-top med uret).
     // Den eneste enheds-afhængige konstant er rotationen mellem sensor-aksene og
     // skærmen om den lodrette akse — kalibrér én gang pr. enhed:
     //   peg telefonens top mod magnetisk nord, læs "heading=" i [kompas]-loggen,
