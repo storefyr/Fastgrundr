@@ -563,19 +563,23 @@ struct ChildCtx {
 };
 
 // Vælg x/y/z ud af typede signal/property-værdier: ved arg-navn fra introspection,
-// ellers første tre doubles (et leading timestamp > 1e6 springes over).
+// ellers tre værdier ud af "pool" af numeriske værdier. Timestamp/metadata
+// (millisekunder siden boot ~7.7e11 — eller enhver |v| > 1e6) droppes ALTID, også
+// midt i rækken: magneticField leverer f.eks. (ts, niveau, rå-trekant, kalibreret-
+// trekant); ved flere trekanter vælges de SIDSTE tre (kalibreret) som x/y/z.
 bool pickXyz(const std::vector<TVal>& vals,
              const std::vector<std::pair<std::string, char>>& sigArgs, double& x, double& y,
              double& z) {
     if (vals.size() < 3) return false;
     std::vector<int> pool;
     for (size_t i = 0; i < vals.size(); ++i) {
-        if (vals[i].type != kTypeDouble) continue;
-        if (i == 0 && vals[i].v > 1.0e6 && vals.size() >= 4) continue;  // ligner timestamp
+        const int t = vals[i].type;
+        if (t != kTypeDouble && t != kTypeInt32 && t != kTypeUInt32 && t != kTypeInt64 &&
+            t != kTypeUInt64 && t != kTypeBoolean)
+            continue;
+        if (vals[i].v > 1.0e6 || vals[i].v < -1.0e6) continue;  // timestamp/metadata — aldrig en akse
         pool.push_back(static_cast<int>(i));
     }
-    if (pool.empty())
-        for (size_t i = 0; i < vals.size() && pool.size() < 3; ++i) pool.push_back(static_cast<int>(i));
     const auto rankOf = [&](const char* name) -> int {
         int rank = 0;
         for (const auto& sa : sigArgs) {
@@ -593,9 +597,10 @@ bool pickXyz(const std::vector<TVal>& vals,
         return true;
     }
     if (pool.size() >= 3) {
-        x = vals[static_cast<size_t>(pool[0])].v;
-        y = vals[static_cast<size_t>(pool[1])].v;
-        z = vals[static_cast<size_t>(pool[2])].v;
+        const size_t b = pool.size() >= 6 ? pool.size() - 3 : 0;
+        x = vals[static_cast<size_t>(pool[b])].v;
+        y = vals[static_cast<size_t>(pool[b + 1])].v;
+        z = vals[static_cast<size_t>(pool[b + 2])].v;
         return true;
     }
     return false;
