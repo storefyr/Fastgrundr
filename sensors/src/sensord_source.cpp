@@ -24,6 +24,7 @@
 #include <vector>
 
 #include <chrono>
+#include <utility>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -291,6 +292,47 @@ std::string summarizeXml(const std::string& xml) {
     return out;
 }
 
+// Generisk metodekald med vilkårlig arg-liste (s/i/x/d/b).
+struct DArg {
+    int type;
+    const char* s = nullptr;
+    long long i = 0;
+    double d = 0;
+};
+DBusMessage* callArgs(const DbusApi& a, DBusConnection* conn, const char* dest, const char* path,
+                      const char* iface, const char* method, const std::vector<DArg>& args) {
+    DBusMessage* m = a.new_method_call(dest, path, iface, method);
+    if (!m) return nullptr;
+    DBusMessageIter it;
+    if (!a.iter_init_append(m, &it)) { a.msg_unref(m); return nullptr; }
+    for (const DArg& ar : args) {
+        bool ok = false;
+        if (ar.type == kTypeString) {
+            ok = a.iter_append_basic(&it, ar.type, &ar.s);
+        } else if (ar.type == kTypeInt32 || ar.type == kTypeBoolean) {
+            int v = static_cast<int>(ar.i);
+            ok = a.iter_append_basic(&it, ar.type, &v);
+        } else if (ar.type == kTypeInt64 || ar.type == kTypeUInt64) {
+            ok = a.iter_append_basic(&it, ar.type, &ar.i);
+        } else if (ar.type == kTypeDouble) {
+            ok = a.iter_append_basic(&it, ar.type, &ar.d);
+        }
+        if (!ok) { a.msg_unref(m); return nullptr; }
+    }
+    DBusError err;
+    a.error_init(&err);
+    DBusMessage* r = a.send_reply_block(conn, m, 5000, &err);
+    if (a.error_is_set(&err)) {
+        clog("WARN", std::string("D-Bus fejl ved ") + method + ": " +
+                         (err.message ? err.message : "?"));
+        a.error_free(&err);
+        a.msg_unref(m);
+        return nullptr;
+    }
+    a.msg_unref(m);
+    return r;
+}
+
 // Metodekald uden argumenter eller med én string; returnerer reply (eller null).
 DBusMessage* call(const DbusApi& a, DBusConnection* conn, const char* dest, const char* path,
                   const char* iface, const char* method, const char* strArg) {
@@ -367,29 +409,37 @@ bool replyBool(const DbusApi& a, DBusMessage* r, bool& out) {
     return true;
 }
 
-// Rekursiv udtrækning af doubles (håndterer av/a(d)/struct m.m.).
-int extractDoubles(const DbusApi& a, DBusMessageIter* it, double* out, int max, int depth) {
-    int n = 0;
+// Rekursiv udtrækning af typede værdier (håndterer av/a(d)/struct m.m.), så et
+// evt. session-id/timestamp (int) ikke forveksles med en double-akse.
+struct TVal {
+    int type;
+    double v;
+};
+int extractTyped(const DbusApi& a, DBusMessageIter* it, std::vector<TVal>& out, int depth) {
     if (depth > 4) return 0;
-    while (n < max) {
+    int n = 0;
+    for (;;) {
         const int t = a.iter_arg_type(it);
         if (t == 0) break;
         if (t == kTypeDouble) {
             double v = 0;
             a.iter_get_basic(it, &v);
-            out[n++] = v;
+            out.push_back({t, v});
+            ++n;
         } else if (t == kTypeInt32 || t == kTypeUInt32 || t == kTypeBoolean) {
             int v = 0;
             a.iter_get_basic(it, &v);
-            out[n++] = static_cast<double>(v);
+            out.push_back({t, static_cast<double>(v)});
+            ++n;
         } else if (t == kTypeInt64 || t == kTypeUInt64) {
             long long v = 0;
             a.iter_get_basic(it, &v);
-            out[n++] = static_cast<double>(v);
+            out.push_back({t, static_cast<double>(v)});
+            ++n;
         } else if (t == kTypeArray || t == kTypeVariant || t == kTypeStruct) {
             DBusMessageIter sub;
             a.iter_recurse(it, &sub);
-            n += extractDoubles(a, &sub, out + n, max - n, depth + 1);
+            n += extractTyped(a, &sub, out, depth + 1);
         }
         if (!a.iter_next(it)) break;
     }
@@ -399,7 +449,7 @@ int extractDoubles(const DbusApi& a, DBusMessageIter* it, double* out, int max, 
 struct SignalInfo {
     std::string iface;
     std::string member;
-    int idxX = -1, idxY = -1, idxZ = -1;  // position i double-listen (-1 = brug 0,1,2)
+    std::vector<std::pair<std::string, char>> args;  // (navn, type) for signalets arg-liste
 };
 
 // Parse Introspect-XML for sensor-objektet: vælg data-signal (navn indeholder
@@ -448,26 +498,21 @@ SignalInfo pickSignal(const std::string& xml, std::string& startIface) {
         info.iface = bestIface.empty() ? "local.Sensor" : bestIface;
         info.member = bestMember;
     }
-    // Aksenavne fra signal-blokken (valgfrit): <arg type="d" name="x"/> ...
+    // Signalets arg-liste (navn + type), så vi kan finde x/y/z ved navn.
     if (haveAny) {
         const size_t sigPos = xml.find("<signal name=\"" + info.member + "\"");
         if (sigPos != std::string::npos) {
             const size_t end = xml.find("</signal>", sigPos);
             const std::string block =
                 xml.substr(sigPos, end == std::string::npos ? std::string::npos : end - sigPos);
-            int dIdx = 0;
             size_t p = 0;
             while ((p = block.find("<arg ", p)) != std::string::npos) {
                 const size_t e = block.find('>', p);
                 if (e == std::string::npos) break;
                 const std::string atag = block.substr(p, e - p + 1);
-                if (attrOf(atag, "type") == "d") {
-                    const std::string an = attrOf(atag, "name");
-                    if (iequals(an.c_str(), "x")) info.idxX = dIdx;
-                    else if (iequals(an.c_str(), "y")) info.idxY = dIdx;
-                    else if (iequals(an.c_str(), "z")) info.idxZ = dIdx;
-                    ++dIdx;
-                }
+                const std::string at = attrOf(atag, "type");
+                if (!at.empty())
+                    info.args.push_back({attrOf(atag, "name"), at.size() == 1 ? at[0] : '?'});
                 p = e + 1;
             }
         }
@@ -487,7 +532,7 @@ struct ChildCtx {
     DbusApi api;
     int fd = -1;
     std::string member;
-    int idxX = -1, idxY = -1, idxZ = -1;
+    std::vector<std::pair<std::string, char>> sigArgs;
     long long received = 0;
     detail::AutoScaler scaler;
     std::vector<std::string> pending;  // buffres indtil autokalibrering er klar
@@ -513,19 +558,46 @@ int filterCb(DBusConnection*, DBusMessage* msg, void* user) {
     if (!member || !iequals(member, c->member.c_str())) return 0;
     DBusMessageIter it;
     if (!c->api.msg_iter_init(msg, &it)) return 0;
-    double vals[8] = {0};
-    const int n = extractDoubles(c->api, &it, vals, 8, 0);
-    if (n < 3) return 0;
-    // heuristik: hvis første double ligner et timestamp (µs/ns, meget stort) og
-    // de næste tre ligner accelerometer-værdier, så spring timestamp over
-    int base = 0;
-    if (n >= 4 && vals[0] > 1.0e6 && std::fabs(vals[1]) < 100.0 && std::fabs(vals[2]) < 100.0 &&
-        std::fabs(vals[3]) < 100.0)
-        base = 1;
-    const int jx = c->idxX >= 0 && c->idxX < n ? c->idxX : base;
-    const int jy = c->idxY >= 0 && c->idxY < n ? c->idxY : base + 1;
-    const int jz = c->idxZ >= 0 && c->idxZ < n ? c->idxZ : base + 2;
-    const double x = vals[jx], y = vals[jy], z = vals[jz];
+    std::vector<TVal> vals;
+    extractTyped(c->api, &it, vals, 0);
+    if (vals.size() < 3) return 0;
+    // vælg x/y/z: ved navn fra introspection, ellers første tre doubles
+    std::vector<int> dpos;
+    for (size_t i = 0; i < vals.size(); ++i)
+        if (vals[i].type == kTypeDouble) dpos.push_back(static_cast<int>(i));
+    const auto rankOf = [&](const char* name) -> int {
+        int rank = 0;
+        bool found = false;
+        for (const auto& sa : c->sigArgs) {
+            if (sa.second == kTypeDouble) {
+                if (iequals(sa.first.c_str(), name)) {
+                    found = true;
+                    break;
+                }
+                ++rank;
+            }
+        }
+        return found ? rank : -1;
+    };
+    const int rx = rankOf("x"), ry = rankOf("y"), rz = rankOf("z");
+    int jx = 0, jy = 1, jz = 2;
+    if (rx >= 0 && ry >= 0 && rz >= 0 && static_cast<size_t>(rz) < dpos.size()) {
+        jx = dpos[rx];
+        jy = dpos[ry];
+        jz = dpos[rz];
+    } else if (dpos.size() >= 3) {
+        jx = dpos[0];
+        jy = dpos[1];
+        jz = dpos[2];
+    } else if (vals.size() >= 4 && vals[0].v > 1.0e6 && std::fabs(vals[1].v) < 100.0 &&
+               std::fabs(vals[2].v) < 100.0 && std::fabs(vals[3].v) < 100.0) {
+        jx = 1;  // første arg ligner et timestamp — spring det over
+        jy = 2;
+        jz = 3;
+    }
+    const double x = vals[static_cast<size_t>(jx)].v;
+    const double y = vals[static_cast<size_t>(jy)].v;
+    const double z = vals[static_cast<size_t>(jz)].v;
     const double mag = std::sqrt(x * x + y * y + z * z);
     if (!c->scaler.calibrated()) {
         c->scaler.add(mag);
@@ -700,9 +772,46 @@ int sensordChildMain(int fd) {
     std::string startIface;
     const SignalInfo sig = pickSignal(xml, startIface);
 
-    if (DBusMessage* r = call(a, conn, service.c_str(), sensorPath.c_str(), startIface.c_str(),
-                              "start", nullptr))
-        a.msg_unref(r);
+    // "start" findes med argumenter — prøv signaturer i rækkefølge indtil én virker
+    {
+        const long long pid = static_cast<long long>(::getpid());
+        const std::vector<std::vector<DArg>> cands = {
+            {{kTypeInt32, nullptr, session, 0}},
+            {{kTypeInt64, nullptr, session, 0}},
+            {{kTypeInt64, nullptr, pid, 0}, {kTypeInt32, nullptr, session, 0}},
+            {{kTypeInt32, nullptr, session, 0}, {kTypeInt64, nullptr, pid, 0}},
+        };
+        const char* sigNames[] = {"i", "x", "xi", "ix"};
+        for (size_t k = 0; k < cands.size(); ++k) {
+            if (DBusMessage* r = callArgs(a, conn, service.c_str(), sensorPath.c_str(),
+                                          startIface.c_str(), "start", cands[k])) {
+                a.msg_unref(r);
+                clog("INFO", std::string("start(") + sigNames[k] + ") OK (session=" +
+                                 std::to_string(session) + ")");
+                break;
+            }
+        }
+    }
+    // diagnostik: læs nuværende xyz-property én gang
+    {
+        if (DBusMessage* r = callArgs(a, conn, service.c_str(), sensorPath.c_str(),
+                                      "org.freedesktop.DBus.Properties", "Get",
+                                      {{kTypeString, sig.iface.c_str()}, {kTypeString, "xyz"}})) {
+            DBusMessageIter it;
+            if (a.msg_iter_init(r, &it)) {
+                std::vector<TVal> tv;
+                extractTyped(a, &it, tv, 0);
+                std::string s = "xyz->";
+                for (const TVal& v : tv) {
+                    char b[40];
+                    std::snprintf(b, sizeof b, "%.4f ", v.v);
+                    s += b;
+                }
+                clog("INFO", s);
+            }
+            a.msg_unref(r);
+        }
+    }
 
     const std::string rule = std::string("type='signal',path='") + sensorPath +
                              "',interface='" + sig.iface + "',member='" + sig.member + "'";
@@ -727,9 +836,7 @@ int sensordChildMain(int fd) {
     ctx.api = a;
     ctx.fd = fd;
     ctx.member = sig.member;
-    ctx.idxX = sig.idxX;
-    ctx.idxY = sig.idxY;
-    ctx.idxZ = sig.idxZ;
+    ctx.sigArgs = sig.args;
     a.conn_add_filter(conn, reinterpret_cast<void*>(&filterCb), &ctx, nullptr);
 
     char hdr[256];
