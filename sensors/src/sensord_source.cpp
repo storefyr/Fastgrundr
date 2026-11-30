@@ -15,6 +15,7 @@
 // ============================================================================
 #include "../include/sensors/sensors.hpp"
 #include "evdev_decoder.hpp"
+#include "guard.hpp"
 
 #include <cerrno>
 #include <cmath>
@@ -959,7 +960,11 @@ public:
         if (fd_ < 0) return false;
         for (;;) {
             std::string line;
-            if (!readLineBuffered(fd_, timeoutMs, buf_, line)) return false;
+            if (!readLineBuffered(fd_, timeoutMs, buf_, line)) {
+                // EOF/fejl: hvis child allerede er død, høst den med det samme (ingen zombie)
+                if (pid_ > 0 && !reaped_ && detail::reapChildNoBlock(pid_, 100)) reaped_ = true;
+                return false;
+            }
             if (line.empty() || line[0] == '#') continue;
             double t = 0, x = 0, y = 0, z = 0;
             if (std::sscanf(line.c_str(), "%lf %lf %lf %lf", &t, &x, &y, &z) == 4) {
@@ -970,12 +975,16 @@ public:
     }
 
     void close() override {
-        if (pid_ > 0) {
+        if (pid_ > 0 && !reaped_) {
+            // Lukning uden at kunne fryse parent og uden zombie:
+            // SIGTERM -> ikke-blokerende høst (WNOHANG-poll) -> ved hæng: SIGKILL + høst.
             ::kill(pid_, SIGTERM);
-            int st = 0;
-            ::waitpid(pid_, &st, 0);
-            pid_ = -1;
+            if (!detail::reapChildNoBlock(pid_, 1000)) {
+                detail::reapChildKill(pid_, 2000);
+            }
+            reaped_ = true;
         }
+        pid_ = -1;
         if (fd_ >= 0) {
             ::close(fd_);
             fd_ = -1;
@@ -987,6 +996,7 @@ public:
 private:
     int fd_ = -1;
     pid_t pid_ = -1;
+    bool reaped_ = false;
     std::string detail_;
     std::string buf_;
 };

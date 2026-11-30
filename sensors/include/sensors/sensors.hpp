@@ -32,6 +32,47 @@
 
 namespace skyggelund::sensors {
 
+namespace detail {
+
+// Fast ringbuffer med O(1) push/pop — sliding windows uden flytning af elementer.
+template <typename T, size_t N>
+class RingBuffer {
+public:
+    void push(const T& v) {
+        if (count_ == N) {
+            buf_[head_] = v;
+            head_ = (head_ + 1) % N;
+        } else {
+            buf_[(head_ + count_) % N] = v;
+            ++count_;
+        }
+    }
+    void popFront() {
+        if (count_ > 0) {
+            head_ = (head_ + 1) % N;
+            --count_;
+        }
+    }
+    const T& front() const { return buf_[head_]; }
+    bool empty() const { return count_ == 0; }
+    size_t size() const { return count_; }
+    void clear() {
+        head_ = 0;
+        count_ = 0;
+    }
+    template <typename F>
+    void forEach(F&& f) const {
+        for (size_t i = 0; i < count_; ++i) f(buf_[(head_ + i) % N]);
+    }
+
+private:
+    T buf_[N];
+    size_t head_ = 0;
+    size_t count_ = 0;
+};
+
+}  // namespace detail
+
 // Én accelerometer-prøve. t = sekunder (vilkårlig, men monoton oprindelse).
 struct AccelSample {
     double t = 0.0;
@@ -108,11 +149,11 @@ private:
     struct Pt { double t, v; };
     struct VecPt { double t, x, y, z; };
     struct TiltPt { double t, roll, pitch; };
-    // små ringbuffere via std::vector som kø (antal prøver er små ved 50-200 Hz)
-    std::vector<Pt> shakeWin_;
-    std::vector<double> shakeTimes_;
-    std::vector<VecPt> pulseWin_;
-    std::vector<TiltPt> calmWin_;
+    // sliding windows som faste ringbuffere — O(1) pr. prøve, ingen element-flytning
+    detail::RingBuffer<Pt, 512> shakeWin_;
+    detail::RingBuffer<double, 512> shakeTimes_;
+    detail::RingBuffer<VecPt, 4096> pulseWin_;
+    detail::RingBuffer<TiltPt, 1024> calmWin_;
     double lastPulseCalcT_ = -1e9;
     double bpm_ = 0.0, bpmConf_ = 0.0;
     void computePulse();

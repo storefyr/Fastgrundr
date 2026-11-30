@@ -5,6 +5,7 @@
 # ============================================================================
 add_library(skyggelund_sensors STATIC
   src/analytics.cpp
+  src/guard.cpp
   src/sources.cpp
   src/sensord_source.cpp
   src/iio_source.cpp

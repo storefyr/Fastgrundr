@@ -7,6 +7,7 @@
 // ============================================================================
 #include "../include/sensors/sensors.hpp"
 #include "evdev_decoder.hpp"
+#include "guard.hpp"
 
 #include <cerrno>
 #include <chrono>
@@ -57,48 +58,33 @@ public:
             const char* env = ::getenv("SKYGGELUND_IIO_ROOT");
             root_ = env ? env : "/sys/bus/iio/devices";
         }
-        DIR* d = ::opendir(root_.c_str());
-        if (!d) {
-            log("WARN", "iio: kan ikke åbne " + root_ + ": " + std::strerror(errno));
+        // Søgningen kører i en bevogtet child (runGuarded): et hængt sysfs-kald kan
+        // aldrig fryse spillet — ved timeout dræbes child og høstes, open() fejler pænt.
+        std::string result;
+        const bool ok = detail::runGuarded([this](int fd) { scanTo(fd); }, 2000, result);
+        if (!ok) {
+            log("WARN", "iio: open() nåede ikke at svare inden for 2000 ms — giver pænt op");
             return false;
         }
-        std::string found;
-        struct dirent* e;
-        while ((e = ::readdir(d)) != nullptr) {
-            const std::string n = e->d_name;
-            if (n.rfind("iio:device", 0) != 0) continue;
-            const std::string dir = root_ + "/" + n;
-            const bool hasRaw =
-                exists(dir + "/in_accel_x_raw") && exists(dir + "/in_accel_y_raw") &&
-                exists(dir + "/in_accel_z_raw");
-            const bool hasInput =
-                exists(dir + "/in_accel_x_input") && exists(dir + "/in_accel_y_input") &&
-                exists(dir + "/in_accel_z_input");
-            if (hasRaw || hasInput) {
-                found = dir;
-                break;
-            }
-        }
-        ::closedir(d);
-        if (found.empty()) {
+        int rawMode = 1;
+        char dirBuf[512] = {0};
+        if (std::sscanf(result.c_str(), "%511s %d", dirBuf, &rawMode) < 1 || dirBuf[0] == '\0') {
             log("WARN", "iio: fandt ingen iio:device* med in_accel_{x,y,z} i " + root_);
             return false;
         }
-        devDir_ = found;
-        rawMode_ = exists(found + "/in_accel_x_raw");
-        log("INFO", "iio: bruger " + found + (rawMode_ ? " (raw+scale)" : " (input)"));
+        devDir_ = dirBuf;
+        rawMode_ = rawMode != 0;
+        log("INFO", "iio: bruger " + devDir_ + (rawMode_ ? " (raw+scale)" : " (input)"));
         return true;
     }
 
     bool read(AccelSample& out, int timeoutMs) override {
-        // pacing: IIO-sysfs svarer med det samme — begræns til ca. 100 Hz
+        // Kontrakt: ikke-blokerende — read() sover ALDRIG. Hvis der kaldes igen inden
+        // for min-intervallet, returneres false med det samme; pacing ligger hos kalderen.
         (void)timeoutMs;
         const double t = nowSec();
-        if (t - lastRead_ < 0.010) {
-            const double wait = 0.010 - (t - lastRead_);
-            ::usleep(static_cast<useconds_t>(wait * 1.0e6));
-        }
-        lastRead_ = nowSec();
+        if (t - lastRead_ < 0.010) return false;
+        lastRead_ = t;
         const char* suffix = rawMode_ ? "_raw" : "_input";
         double rx = 0, ry = 0, rz = 0, scale = 1.0;
         const std::string sx = devDir_ + "/in_accel_x" + suffix;
@@ -130,6 +116,29 @@ public:
     void close() override {}
 
 private:
+    // Kører inde i runGuarded-child'en: skriver "<dir> <rawMode>\n" på fd.
+    void scanTo(int fd) const {
+        DIR* d = ::opendir(root_.c_str());
+        if (!d) return;
+        struct dirent* e;
+        while ((e = ::readdir(d)) != nullptr) {
+            const std::string n = e->d_name;
+            if (n.rfind("iio:device", 0) != 0) continue;
+            const std::string dir = root_ + "/" + n;
+            const bool hasRaw =
+                exists(dir + "/in_accel_x_raw") && exists(dir + "/in_accel_y_raw") &&
+                exists(dir + "/in_accel_z_raw");
+            const bool hasInput =
+                exists(dir + "/in_accel_x_input") && exists(dir + "/in_accel_y_input") &&
+                exists(dir + "/in_accel_z_input");
+            if (hasRaw || hasInput) {
+                ::dprintf(fd, "%s %d\n", dir.c_str(), hasRaw ? 1 : 0);
+                break;
+            }
+        }
+        ::closedir(d);
+    }
+
     std::string root_;
     std::string devDir_;
     bool rawMode_ = true;

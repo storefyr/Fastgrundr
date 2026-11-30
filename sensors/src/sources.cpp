@@ -4,6 +4,7 @@
 // ============================================================================
 #include "../include/sensors/sensors.hpp"
 #include "evdev_decoder.hpp"
+#include "guard.hpp"
 
 #include <cerrno>
 #include <cmath>
@@ -118,25 +119,35 @@ public:
     std::string detail() const override { return device_ + " (\"" + devName_ + "\")"; }
 
     bool open() override {
-        if (!wantDevice_.empty()) {
-            if (!openDevice(wantDevice_)) {
-                log("WARN", "evdev: kan ikke åbne " + wantDevice_);
-                return false;
-            }
-        } else {
-            bool found = false;
-            for (int i = 0; i < 64 && !found; ++i) {
-                char p[64];
-                std::snprintf(p, sizeof p, "/dev/input/event%d", i);
-                if (openDevice(p)) found = true;
-            }
-            if (!found) {
-                log("WARN", "evdev: fandt ingen accelerometer-node i /dev/input/event*");
-                return false;
-            }
+        // Probingen (scan + ioctls over /dev/input/event*) kører i en bevogtet child
+        // (runGuarded): et hængt driver-kald kan aldrig fryse spillet — timeout → pænt nej.
+        std::string result;
+        const bool ok = detail::runGuarded([this](int fd) { probeTo(fd); }, 2000, result);
+        if (!ok) {
+            log("WARN", "evdev: open() nåede ikke at svare inden for 2000 ms — giver pænt op");
+            return false;
         }
-        const int fl = ::fcntl(fd_, F_GETFL, 0);
-        if (fl >= 0) ::fcntl(fd_, F_SETFL, fl | O_NONBLOCK);
+        char pathBuf[128] = {0};
+        char nameBuf[256] = {0};
+        double rx = 1, ry = 1, rz = 1;
+        if (std::sscanf(result.c_str(), "%127s %lf %lf %lf %255[^\n]", pathBuf, &rx, &ry, &rz,
+                        nameBuf) < 4 ||
+            pathBuf[0] == '\0') {
+            log("WARN", "evdev: fandt ingen accelerometer-node i /dev/input/event*");
+            return false;
+        }
+        dec_.setAxisResolution(detail::kAbsX, rx);
+        dec_.setAxisResolution(detail::kAbsY, ry);
+        dec_.setAxisResolution(detail::kAbsZ, rz);
+        device_ = pathBuf;
+        devName_ = nameBuf;
+        // Selve open() af den probede char-dev er ikke-blokerende (O_NONBLOCK med det samme).
+        fd_ = ::open(device_.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd_ < 0) {
+            log("WARN", "evdev: kan ikke åbne " + device_ + ": " + std::strerror(errno));
+            return false;
+        }
+        log("INFO", "evdev: åbnede " + device_ + " (\"" + devName_ + "\")");
         return true;
     }
 
@@ -183,38 +194,58 @@ public:
     }
 
 private:
-    bool openDevice(const std::string& path) {
-        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) return false;
-        char name[256] = {0};
-        const unsigned long reqName = _IOC(_IOC_READ, 'E', 0x06, sizeof name);
-        const bool hasName = ::ioctl(fd, reqName, name) >= 0;
-        unsigned char evbits[16] = {0};
-        const unsigned long reqEv = _IOC(_IOC_READ, 'E', 0x20 + 0 /*EV_SYN*/, sizeof evbits);
-        const bool hasEv = ::ioctl(fd, reqEv, evbits) >= 0;
-        const bool hasAbs = hasEv && ((evbits[detail::kEvAbs / 8] >> (detail::kEvAbs % 8)) & 1);
-        unsigned char absbits[16] = {0};
-        const unsigned long reqAbs = _IOC(_IOC_READ, 'E', 0x20 + detail::kEvAbs, sizeof absbits);
-        const bool hasAbsBits = hasAbs && ::ioctl(fd, reqAbs, absbits) >= 0;
-        const auto has = [&](int code) {
-            return hasAbsBits && ((absbits[code / 8] >> (code % 8)) & 1);
+    // Kører inde i runGuarded-child'en: scanner /dev/input/event* (eller wantDevice_)
+    // og skriver "<path> <resX> <resY> <resZ> <name>\n" på fd for første match.
+    void probeTo(int outFd) const {
+        const auto probeOne = [&](const std::string& path) {
+            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) return false;
+            char name[256] = {0};
+            const unsigned long reqName = _IOC(_IOC_READ, 'E', 0x06, sizeof name);
+            const bool hasName = ::ioctl(fd, reqName, name) >= 0;
+            unsigned char evbits[16] = {0};
+            const unsigned long reqEv = _IOC(_IOC_READ, 'E', 0x20 + 0 /*EV_SYN*/, sizeof evbits);
+            const bool hasEv = ::ioctl(fd, reqEv, evbits) >= 0;
+            const bool hasAbs =
+                hasEv && ((evbits[detail::kEvAbs / 8] >> (detail::kEvAbs % 8)) & 1);
+            unsigned char absbits[16] = {0};
+            const unsigned long reqAbs =
+                _IOC(_IOC_READ, 'E', 0x20 + detail::kEvAbs, sizeof absbits);
+            const bool hasAbsBits = hasAbs && ::ioctl(fd, reqAbs, absbits) >= 0;
+            const auto has = [&](int code) {
+                return hasAbsBits && ((absbits[code / 8] >> (code % 8)) & 1);
+            };
+            const bool accelAxes =
+                has(detail::kAbsX) && has(detail::kAbsY) && has(detail::kAbsZ);
+            const bool namedAccel = hasName && containsNoCase(name, "accel");
+            if (!accelAxes && !namedAccel) {
+                ::close(fd);
+                return false;
+            }
+            detail::SkAbsInfo ai{};
+            const auto absinfo = [&](int code, detail::SkAbsInfo& o) {
+                const unsigned long req =
+                    _IOC(_IOC_READ, 'E', 0x40 + code, sizeof(detail::SkAbsInfo));
+                return ::ioctl(fd, req, &o) >= 0;
+            };
+            double rx = 1, ry = 1, rz = 1;
+            if (absinfo(detail::kAbsX, ai) && ai.resolution > 0) rx = ai.resolution;
+            if (absinfo(detail::kAbsY, ai) && ai.resolution > 0) ry = ai.resolution;
+            if (absinfo(detail::kAbsZ, ai) && ai.resolution > 0) rz = ai.resolution;
+            ::close(fd);
+            ::dprintf(outFd, "%s %f %f %f %s\n", path.c_str(), rx, ry, rz,
+                      hasName ? name : "ukendt");
+            return true;
         };
-        const bool accelAxes = has(detail::kAbsX) && has(detail::kAbsY) && has(detail::kAbsZ);
-        const bool namedAccel = hasName && containsNoCase(name, "accel");
-        if (!accelAxes && !namedAccel) { ::close(fd); return false; }
-        detail::SkAbsInfo ai{};
-        const auto absinfo = [&](int code, detail::SkAbsInfo& out) {
-            const unsigned long req = _IOC(_IOC_READ, 'E', 0x40 + code, sizeof(detail::SkAbsInfo));
-            return ::ioctl(fd, req, &out) >= 0;
-        };
-        if (absinfo(detail::kAbsX, ai)) dec_.setAxisResolution(detail::kAbsX, ai.resolution);
-        if (absinfo(detail::kAbsY, ai)) dec_.setAxisResolution(detail::kAbsY, ai.resolution);
-        if (absinfo(detail::kAbsZ, ai)) dec_.setAxisResolution(detail::kAbsZ, ai.resolution);
-        fd_ = fd;
-        device_ = path;
-        devName_ = hasName ? name : "ukendt";
-        log("INFO", "evdev: åbnede " + path + " (\"" + devName_ + "\")");
-        return true;
+        if (!wantDevice_.empty()) {
+            probeOne(wantDevice_);
+            return;
+        }
+        for (int i = 0; i < 64; ++i) {
+            char p[64];
+            std::snprintf(p, sizeof p, "/dev/input/event%d", i);
+            if (probeOne(p)) return;
+        }
     }
 
     std::string wantDevice_;

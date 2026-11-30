@@ -136,11 +136,9 @@ int main(int argc, char** argv) {
         if (duration > 0.0 && nowSec() - start >= duration) break;
         AccelSample s{};
         if (!src->read(s, 100)) {
-            if (duration <= 0.0 && src->name() != "file") {
-                // timeout uden data — fortsæt (kilden lever stadig)
-                continue;
-            }
             if (src->name() == "file" && !loop) break;  // EOF på fil uden loop
+            // read() er ikke-blokerende og sover aldrig selv — pacing ligger her hos kalderen
+            ::usleep(2000);
             continue;
         }
         const Frame f = analytics.push(s);

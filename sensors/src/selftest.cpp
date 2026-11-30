@@ -8,6 +8,7 @@
 // ============================================================================
 #include "../include/sensors/sensors.hpp"
 #include "evdev_decoder.hpp"
+#include "guard.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -254,9 +255,13 @@ bool scenarioIio() {
             AccelSample s{};
             Frame f;
             int count = 0;
-            while (count < 130 && src->read(s, 50)) {
-                f = an.push(s);
-                ++count;
+            while (count < 130) {  // read() er ikke-blokerende nu — false betyder "for tidligt"
+                if (src->read(s, 50)) {
+                    f = an.push(s);
+                    ++count;
+                } else {
+                    ::usleep(2000);
+                }
             }
             src->close();
             ok = count >= 100 && approx(f.z, 1.0, 0.05) && approx(f.mag, 1.0, 0.05);
@@ -270,6 +275,22 @@ bool scenarioIio() {
         ::unlink((dev + "/" + n).c_str());
     ::rmdir(dev.c_str());
     ::rmdir(root);
+    return ok;
+}
+
+bool scenarioGuard() {
+    // runGuarded: normalt arbejde svarer i tide; et hængende arbejde dræbes ved timeout
+    // og parent blokerer ikke (og efterlader ingen zombie).
+    std::string res;
+    const bool okFast = detail::runGuarded([](int fd) { ::write(fd, "ok\n", 3); }, 1000, res);
+    const bool resOk = res == "ok\n";
+    std::string res2;
+    const bool okSlow = detail::runGuarded([](int) { ::sleep(5); }, 300, res2);
+    const bool ok = okFast && resOk && !okSlow;
+    char m[200];
+    std::snprintf(m, sizeof m, "scenarie=guard %s hurtigt=%d resultat='%s' hæng-ved-timeout=%d",
+                  ok ? "OK" : "FAIL", (int)okFast, res.c_str(), (int)(!okSlow));
+    slog(m);
     return ok;
 }
 
@@ -294,7 +315,8 @@ bool runSelfTest() {
     slog("starter — syntetiske scenarier uden hardware");
     int pass = 0, total = 0;
     const bool r[] = {scenarioRest(), scenarioTilt(), scenarioShake(), scenarioPulse(),
-                      scenarioEvdev(), scenarioFile(), scenarioIio(), scenarioGraceful()};
+                      scenarioEvdev(), scenarioFile(), scenarioIio(), scenarioGuard(),
+                      scenarioGraceful()};
     for (bool b : r) {
         ++total;
         if (b) ++pass;

@@ -39,20 +39,24 @@ void AccelAnalytics::computePulse() {
         bpmConf_ = 0.0;
         return;
     }
+    // kopiér vinduet i logisk rækkefølge (computePulse kører kun hver 0.25 s — ikke hot path)
+    std::vector<VecPt> w;
+    w.reserve(pulseWin_.size());
+    pulseWin_.forEach([&](const VecPt& p) { w.push_back(p); });
     const double hz = static_cast<double>(cfg_.pulseGridHz);
-    const double t0 = pulseWin_.front().t;
+    const double t0 = w.front().t;
     // Resample hver akse af den SIGNEDE lineære acceleration til uniformt gitter
     // (størrelsen |lin| ville fordoble frekvensen, derfor pr. akse).
     std::vector<double> g(static_cast<size_t>(n) * 3, 0.0);
-    for (size_t i = 0; i + 1 < pulseWin_.size(); ++i) {
-        const double ta = pulseWin_[i].t, tb = pulseWin_[i + 1].t;
+    for (size_t i = 0; i + 1 < w.size(); ++i) {
+        const double ta = w[i].t, tb = w[i + 1].t;
         if (tb <= ta) continue;
         int ia = static_cast<int>(std::floor((ta - t0) * hz));
         int ib = static_cast<int>(std::ceil((tb - t0) * hz));
         if (ia < 0) ia = 0;
         if (ib > n - 1) ib = n - 1;
-        const double va[3] = {pulseWin_[i].x, pulseWin_[i].y, pulseWin_[i].z};
-        const double vb[3] = {pulseWin_[i + 1].x, pulseWin_[i + 1].y, pulseWin_[i + 1].z};
+        const double va[3] = {w[i].x, w[i].y, w[i].z};
+        const double vb[3] = {w[i + 1].x, w[i + 1].y, w[i + 1].z};
         for (int k = ia; k <= ib; ++k) {
             double w = (t0 + k / hz - ta) / (tb - ta);
             if (w < 0.0) w = 0.0;
@@ -141,44 +145,41 @@ Frame AccelAnalytics::push(const AccelSample& s) {
     f.rollDeg = std::atan2(gy_, gz_) * kRad2Deg;
     f.pitchDeg = std::atan2(-gx_, std::sqrt(gy_ * gy_ + gz_ * gz_)) * kRad2Deg;
 
-    shakeWin_.push_back({s.t, f.lin});
-    while (!shakeWin_.empty() && s.t - shakeWin_.front().t > cfg_.shakeWindowSec)
-        shakeWin_.erase(shakeWin_.begin());
+    shakeWin_.push({s.t, f.lin});
+    while (!shakeWin_.empty() && s.t - shakeWin_.front().t > cfg_.shakeWindowSec) shakeWin_.popFront();
     f.shakePeak = 0.0;
-    for (const Pt& p : shakeWin_) f.shakePeak = std::max(f.shakePeak, p.v);
+    shakeWin_.forEach([&](const Pt& p) { f.shakePeak = std::max(f.shakePeak, p.v); });
     if (f.lin > cfg_.shakeThresholdG && s.t - lastShakeT_ > cfg_.shakeRefractorySec) {
-        shakeTimes_.push_back(s.t);
+        shakeTimes_.push(s.t);
         lastShakeT_ = s.t;
     }
     while (!shakeTimes_.empty() && s.t - shakeTimes_.front() > cfg_.shakeWindowSec)
-        shakeTimes_.erase(shakeTimes_.begin());
+        shakeTimes_.popFront();
     f.shakeCount = static_cast<unsigned>(shakeTimes_.size());
 
-    calmWin_.push_back({s.t, f.rollDeg, f.pitchDeg});
-    while (!calmWin_.empty() && s.t - calmWin_.front().t > cfg_.calmWindowSec)
-        calmWin_.erase(calmWin_.begin());
+    calmWin_.push({s.t, f.rollDeg, f.pitchDeg});
+    while (!calmWin_.empty() && s.t - calmWin_.front().t > cfg_.calmWindowSec) calmWin_.popFront();
     if (calmWin_.size() >= 5) {
         double mr = 0.0, mp = 0.0;
-        for (const TiltPt& p : calmWin_) {
+        calmWin_.forEach([&](const TiltPt& p) {
             mr += p.roll;
             mp += p.pitch;
-        }
+        });
         mr /= static_cast<double>(calmWin_.size());
         mp /= static_cast<double>(calmWin_.size());
         double vr = 0.0, vp = 0.0;
-        for (const TiltPt& p : calmWin_) {
+        calmWin_.forEach([&](const TiltPt& p) {
             vr += (p.roll - mr) * (p.roll - mr);
             vp += (p.pitch - mp) * (p.pitch - mp);
-        }
+        });
         const double sd = std::sqrt((vr + vp) / static_cast<double>(calmWin_.size()));
         f.calm = 1.0 / (1.0 + sd);
     } else {
         f.calm = 1.0;
     }
 
-    pulseWin_.push_back({s.t, f.lx, f.ly, f.lz});
-    while (!pulseWin_.empty() && s.t - pulseWin_.front().t > cfg_.pulseWindowSec)
-        pulseWin_.erase(pulseWin_.begin());
+    pulseWin_.push({s.t, f.lx, f.ly, f.lz});
+    while (!pulseWin_.empty() && s.t - pulseWin_.front().t > cfg_.pulseWindowSec) pulseWin_.popFront();
     if (s.t - lastPulseCalcT_ >= 0.25 && !pulseWin_.empty() &&
         s.t - pulseWin_.front().t >= 3.0) {
         lastPulseCalcT_ = s.t;
