@@ -129,13 +129,7 @@ rækkefølgen `rawxyz`, `xyz`, …) så **iio**, plus **file** til replay.
 `MagAnalytics::push()` → `MagFrame` giver samme slags generiske afledte mål:
 
 - **Feltstyrke**: `mag` (|m|), `smooth` (EMA-udjævnet), `jerk` (|d mag/dt|)
-- **Kompas/orientering**: `headingDeg` = nål-konvention `atan2(-x, y)` + `Config::headingOffsetDeg` (vinkel fra skærm-top med uret; 0 = nord når toppen peger mod nord)
-  (normaliseret til [0,360)) for en fladt liggende enhed; `headingTiltDeg` = tilt-
-  kompenseret heading via `MagAnalytics::push(s, gx, gy, gz)` med tyngdekraftsvektoren
-  fra `AccelAnalytics::Frame` — stabil ved alle vinkler. `headingOffsetDeg` er enhedens
-  aksekalibrering (på Jolla Phone 2026 målt til 270°; kalibrér ved at pege toppen mod
-  magnetisk nord og sætte offset = -heading). Hvad der endeligt er "nord" (misvisning,
-  spillets greb-vinkel) bestemmer spillet selv
+- **Kompas/orientering**: `headingDeg` = nål-konvention `atan2(-x, y)` + `Config::headingOffsetDeg`, normaliseret til [0,360) — vinkel fra skærm-top med uret, så nålen peger op når toppen peger mod nord (forudsat sensor-akser følger skærmen). `headingTiltDeg` = tilt-kompenseret heading via `MagAnalytics::push(s, gx, gy, gz)` med tyngdekraftsvektoren fra `AccelAnalytics::Frame` — gyldig ved alle vinkler. `headingOffsetDeg` er den ENESTE enheds-afhængige konstant (rotation mellem sensor- og skærm-aksere om lodret). Kalibrér pr. enhed: peg toppen mod magnetisk nord, læs `heading`, sæt `offset = 360 - heading` — i røgtesten kan det sættes uden rebuild via `SKYGGELUND_HEADING_OFFSET`. Misvisning (magnetisk vs geografisk nord) og spillets greb-vinkel bestemmes af spillet selv
 - **Forstyrrelser** (metal i nærheden): `distPeak`/`distCount` over et 0.6 s vindue
 - **Rytmisk puls**: `bpm`/`bpmConf` (48–150 slag/min via autokorrelation, samme algoritme som accel)
 - **Rolighed**: `calm` (0..1 ud fra relativ varians af feltstyrken)

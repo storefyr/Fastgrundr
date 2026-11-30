@@ -298,13 +298,17 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef SKYGGELUND_HAS_SENSORS
     std::unique_ptr<skyggelund::sensors::IAccelSource> accelSrc;
     std::unique_ptr<skyggelund::sensors::IMagSource> magSrc;
-    // Nål-konvention i biblioteket er atan2(-x, y) (vinkel fra skærm-top med uret),
-    // så offset 0 giver korrekt nord-nål når sensor-akserne følger skærmen
-    // (x=højre, y=top). Hvis enheden viser en konstant forskydning, kalibrér:
-    // peg toppen mod magnetisk nord, læs heading, sæt offset = -heading.
+    // Nål-konvention i biblioteket er atan2(-x, y) (vinkel fra skærm-top med uret).
+    // Den eneste enheds-afhængige konstant er rotationen mellem sensor-aksene og
+    // skærmen om den lodrette akse — kalibrér én gang pr. enhed:
+    //   peg telefonens top mod magnetisk nord, læs "heading=" i [kompas]-loggen,
+    //   kør så med SKYGGELUND_HEADING_OFFSET=<360 - heading>.
     skyggelund::sensors::SensorFusion::Config fusionCfg;
-    fusionCfg.headingOffsetDeg = 0.0;
+    if (const char* env = std::getenv("SKYGGELUND_HEADING_OFFSET"))
+        fusionCfg.headingOffsetDeg = std::atof(env);
     fusionCfg.headingTauSec = 0.1;  // skarpere nål (mindre efterslæb ved rotation)
+    log("INFO", "kompas offset=" + std::to_string(fusionCfg.headingOffsetDeg) +
+                    " (kalibrér: top mod nord → SKYGGELUND_HEADING_OFFSET=360-heading)");
     skyggelund::sensors::SensorFusion fusion(fusionCfg);
     if (auto a = skyggelund::sensors::makeAutoSource()) {
         if (a->open()) {
