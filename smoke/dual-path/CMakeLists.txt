@@ -29,6 +29,16 @@ pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 add_executable(dual_path_smoke main.cpp)
 target_link_libraries(dual_path_smoke PRIVATE PkgConfig::SDL2)
 
+# Sensor-lag (kompasnåle via SensorFusion) — findes når bygget fra repo-roden
+# (add_subdirectory(sensors)); ved standalone-bygning af denne mappe slås nåle
+# fra via preprocessor-guard i main.cpp.
+if(TARGET skyggelund_sensors)
+  target_link_libraries(dual_path_smoke PRIVATE skyggelund_sensors)
+  target_compile_definitions(dual_path_smoke PRIVATE SKYGGELUND_HAS_SENSORS=1)
+else()
+  target_include_directories(dual_path_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../sensors/include)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(dual_path_smoke PRIVATE -Wall -Wextra -Wpedantic)
 endif()

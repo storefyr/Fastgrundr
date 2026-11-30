@@ -18,15 +18,22 @@
 //  Visuelt: portræt-vindue, dyb jordbrun baggrund (Skyggelunds fundament),
 //  én farvet rektangel (prototype-karakter) der flyttes via berøring
 //  (mus understøttes som desktop-fallback). Stabilt 60 FPS game-loop.
+//  PLUS: to kompasnåle fra sensor-fusionen — rå nordretning (orange) og
+//  stabiliseret nordretning (cyan). Bløde, flade felter — ingen ryst/effekter.
 // ============================================================================
 
 #include <SDL.h>
+#ifdef SKYGGELUND_HAS_SENSORS
+#include <sensors/sensors.hpp>
+#endif
 
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 
 #include <signal.h>
@@ -48,6 +55,13 @@ constexpr int kCharSize = 64;
 constexpr std::uint8_t kEarthBrownR = 50, kEarthBrownG = 32, kEarthBrownB = 22;
 // Blød, lysende grøn — prototype-karakteren
 constexpr std::uint8_t kCharR = 140, kCharG = 220, kCharB = 140;
+// Kompasnåle: rå nordretning (varm orange) og stabiliseret nordretning (kølig cyan)
+constexpr std::uint8_t kRawNeedleR = 235, kRawNeedleG = 150, kRawNeedleB = 60;
+constexpr std::uint8_t kStabNeedleR = 90, kStabNeedleG = 205, kStabNeedleB = 235;
+// Kompasskive øverst på skærmen
+constexpr int kCompassCx = kWindowWidth / 2;
+constexpr int kCompassCy = kWindowHeight / 5;
+constexpr int kCompassR = 90;
 
 void log(const char* level, const std::string& msg) {
     std::fprintf(stderr, "[dual-path][%s] %s\n", level, msg.c_str());
@@ -55,6 +69,31 @@ void log(const char* level, const std::string& msg) {
 }
 
 int clampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// Tykk, blød linje på SDL_Surface (små felter langs linjen — ingen effekter).
+void drawThickLine(SDL_Surface* s, int x0, int y0, int x1, int y1, int w,
+                   std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    const std::uint32_t color = SDL_MapRGB(s->format, r, g, b);
+    const double dx = x1 - x0, dy = y1 - y0;
+    const double len = std::sqrt(dx * dx + dy * dy);
+    const int steps = std::max(1, static_cast<int>(len));
+    for (int i = 0; i <= steps; ++i) {
+        const double t = static_cast<double>(i) / steps;
+        const int x = x0 + static_cast<int>(dx * t);
+        const int y = y0 + static_cast<int>(dy * t);
+        SDL_Rect p{x - w / 2, y - w / 2, w, w};
+        SDL_FillRect(s, &p, color);
+    }
+}
+
+// Tegn én kompasnål: headingDeg=0 er nord (op på skærmen), voksende med uret.
+void drawNeedle(SDL_Surface* s, double headingDeg, double length, int width,
+                std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    const double rad = headingDeg * 3.14159265358979323846 / 180.0;
+    const int ex = kCompassCx + static_cast<int>(std::sin(rad) * length);
+    const int ey = kCompassCy - static_cast<int>(std::cos(rad) * length);
+    drawThickLine(s, kCompassCx, kCompassCy, ex, ey, width, r, g, b);
+}
 
 // Exit-koder for probe-child-processen
 enum ProbeExit : int {
@@ -253,6 +292,30 @@ int main(int /*argc*/, char** /*argv*/) {
     SDL_Rect charRect{kWindowWidth / 2 - kCharSize / 2,
                       kWindowHeight / 2 - kCharSize / 2, kCharSize, kCharSize};
 
+    // Sensor-fusion til kompasnålene (rå + stabiliseret nord). Hvis kilderne ikke
+    // kan åbnes, kører røgtesten videre uden nåle — aldrig fatal.
+    bool compassOn = false;
+#ifdef SKYGGELUND_HAS_SENSORS
+    std::unique_ptr<skyggelund::sensors::IAccelSource> accelSrc;
+    std::unique_ptr<skyggelund::sensors::IMagSource> magSrc;
+    skyggelund::sensors::SensorFusion fusion;
+    if (auto a = skyggelund::sensors::makeAutoSource()) {
+        if (a->open()) {
+            accelSrc = std::move(a);
+            if (auto m = skyggelund::sensors::makeAutoMagSource()) {
+                if (m->open()) {
+                    magSrc = std::move(m);
+                    compassOn = true;
+                    log("INFO", "kompas aktiveret: kilde=" + accelSrc->name() + "+" +
+                                    magSrc->name() + " (rå + stabiliseret nål)");
+                }
+            }
+        }
+    }
+    if (!compassOn) log("WARN", "ingen sensorkilder — kompasnåle slået fra (ikke fatal)");
+#endif
+    double lastCompassLog = 0.0;
+
     // Stabilt 60 FPS game-loop
     const std::uint64_t perfFreq = SDL_GetPerformanceFrequency();
     const std::uint64_t frameTicks = perfFreq / kTargetFps;
@@ -296,11 +359,43 @@ int main(int /*argc*/, char** /*argv*/) {
             }
         }
 
+        // Sensor-fusion: læs ikke-blokerende og fod analytics (pacing i read-kaldet)
+#ifdef SKYGGELUND_HAS_SENSORS
+        if (compassOn) {
+            skyggelund::sensors::AccelSample a{};
+            if (accelSrc->read(a, 0)) fusion.pushAccel(a);
+            skyggelund::sensors::MagSample m{};
+            if (magSrc->read(m, 0)) fusion.pushMag(m);
+        }
+#endif
+
         // Tegn: dyb jordbrun baggrund + prototype-karakter — bløde, flade felter,
         // ingen effekter der kan ryste skærmen
         SDL_FillRect(surface, nullptr,
                      SDL_MapRGB(surface->format, kEarthBrownR, kEarthBrownG, kEarthBrownB));
         SDL_FillRect(surface, &charRect, SDL_MapRGB(surface->format, kCharR, kCharG, kCharB));
+#ifdef SKYGGELUND_HAS_SENSORS
+        if (compassOn && fusion.frame().headingValid) {
+            // Kompasskive (mørk, rund kant via firkanter) + to nåle:
+            // orange = rå nordretning, cyan = stabiliseret nordretning
+            SDL_Rect disc{kCompassCx - kCompassR, kCompassCy - kCompassR, kCompassR * 2,
+                          kCompassR * 2};
+            SDL_FillRect(surface, &disc,
+                         SDL_MapRGB(surface->format, 38, 26, 18));
+            drawNeedle(surface, fusion.frame().mag.headingDeg, kCompassR - 12, 10,
+                       kRawNeedleR, kRawNeedleG, kRawNeedleB);
+            drawNeedle(surface, fusion.frame().headingDeg, kCompassR - 34, 7,
+                       kStabNeedleR, kStabNeedleG, kStabNeedleB);
+            SDL_Rect hub{kCompassCx - 6, kCompassCy - 6, 12, 12};
+            SDL_FillRect(surface, &hub, SDL_MapRGB(surface->format, 220, 220, 210));
+            const double now = SDL_GetTicks() / 1000.0;
+            if (now - lastCompassLog >= 2.0) {
+                lastCompassLog = now;
+                log("INFO", "[kompas] raa=" + std::to_string(fusion.frame().mag.headingDeg) +
+                                " stabil=" + std::to_string(fusion.frame().headingDeg));
+            }
+        }
+#endif
         SDL_UpdateWindowSurface(window);  // præsentation via wl_shm — ingen GPU
 
         // Begræns til 60 FPS
@@ -311,6 +406,10 @@ int main(int /*argc*/, char** /*argv*/) {
         }
     }
 
+#ifdef SKYGGELUND_HAS_SENSORS
+    if (accelSrc) accelSrc->close();
+    if (magSrc) magSrc->close();
+#endif
     SDL_DestroyWindow(window);
     SDL_Quit();
     log("INFO", "Røgtest afsluttet stabilt — ingen crash");

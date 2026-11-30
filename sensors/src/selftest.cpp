@@ -24,6 +24,10 @@ namespace skyggelund::sensors {
 namespace {
 
 void slog(const std::string& msg) {
+    // Mindre uddata: kun start, slut-summary og FEJL-scenarier udskrives.
+    if (msg.find("FAIL") == std::string::npos && msg.find("starter") == std::string::npos &&
+        msg.find("scenarier=") == std::string::npos)
+        return;
     std::fprintf(stderr, "[sensor-selftest] %s\n", msg.c_str());
     std::fflush(stderr);
 }
