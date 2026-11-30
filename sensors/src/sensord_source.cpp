@@ -528,15 +528,90 @@ double nowSec() {
     return duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
 }
 
+void writeLine(int fd, double t, double x, double y, double z);  // defineret nedenfor
+
 struct ChildCtx {
     DbusApi api;
     int fd = -1;
     std::string member;
     std::vector<std::pair<std::string, char>> sigArgs;
     long long received = 0;
+    double lastSignalT = -1e9;
     detail::AutoScaler scaler;
     std::vector<std::string> pending;  // buffres indtil autokalibrering er klar
 };
+
+// Vælg x/y/z ud af typede signal/property-værdier: ved arg-navn fra introspection,
+// ellers første tre doubles (et leading timestamp > 1e6 springes over).
+bool pickXyz(const std::vector<TVal>& vals,
+             const std::vector<std::pair<std::string, char>>& sigArgs, double& x, double& y,
+             double& z) {
+    if (vals.size() < 3) return false;
+    std::vector<int> pool;
+    for (size_t i = 0; i < vals.size(); ++i) {
+        if (vals[i].type != kTypeDouble) continue;
+        if (i == 0 && vals[i].v > 1.0e6 && vals.size() >= 4) continue;  // ligner timestamp
+        pool.push_back(static_cast<int>(i));
+    }
+    if (pool.empty())
+        for (size_t i = 0; i < vals.size() && pool.size() < 3; ++i) pool.push_back(static_cast<int>(i));
+    const auto rankOf = [&](const char* name) -> int {
+        int rank = 0;
+        for (const auto& sa : sigArgs) {
+            if (sa.second != kTypeDouble) continue;
+            if (iequals(sa.first.c_str(), name)) return rank;
+            ++rank;
+        }
+        return -1;
+    };
+    const int rx = rankOf("x"), ry = rankOf("y"), rz = rankOf("z");
+    if (rx >= 0 && ry >= 0 && rz >= 0 && static_cast<size_t>(rz) < pool.size()) {
+        x = vals[static_cast<size_t>(pool[rx])].v;
+        y = vals[static_cast<size_t>(pool[ry])].v;
+        z = vals[static_cast<size_t>(pool[rz])].v;
+        return true;
+    }
+    if (pool.size() >= 3) {
+        x = vals[static_cast<size_t>(pool[0])].v;
+        y = vals[static_cast<size_t>(pool[1])].v;
+        z = vals[static_cast<size_t>(pool[2])].v;
+        return true;
+    }
+    return false;
+}
+
+// Fælles emission: autokalibrering til g, så skriv prøve på pipe'et.
+void emitSample(ChildCtx& c, double x, double y, double z) {
+    const double mag = std::sqrt(x * x + y * y + z * z);
+    if (!c.scaler.calibrated()) {
+        c.scaler.add(mag);
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "%.6f %.6f %.6f %.6f", nowSec(), x, y, z);
+        c.pending.push_back(buf);
+        if (c.scaler.calibrated()) {
+            const double s = c.scaler.scale();
+            char hdr[200];
+            std::snprintf(hdr, sizeof hdr, "# autokalibrering median|v|=%.4f skala=%.8f (-> g)\n",
+                          c.scaler.lastMedian(), s);
+            ssize_t off = 0;
+            while (off < static_cast<ssize_t>(std::strlen(hdr))) {
+                const ssize_t w = ::write(c.fd, hdr + off, std::strlen(hdr) - off);
+                if (w <= 0) break;
+                off += w;
+            }
+            for (const std::string& p : c.pending) {
+                double t, px, py, pz;
+                if (std::sscanf(p.c_str(), "%lf %lf %lf %lf", &t, &px, &py, &pz) == 4)
+                    writeLine(c.fd, t, px * s, py * s, pz * s);
+            }
+            c.pending.clear();
+        }
+        return;
+    }
+    const double s = c.scaler.scale();
+    writeLine(c.fd, nowSec(), x * s, y * s, z * s);
+    ++c.received;
+}
 
 void writeLine(int fd, double t, double x, double y, double z) {
     char buf[160];
@@ -560,73 +635,10 @@ int filterCb(DBusConnection*, DBusMessage* msg, void* user) {
     if (!c->api.msg_iter_init(msg, &it)) return 0;
     std::vector<TVal> vals;
     extractTyped(c->api, &it, vals, 0);
-    if (vals.size() < 3) return 0;
-    // vælg x/y/z: ved navn fra introspection, ellers første tre doubles
-    std::vector<int> dpos;
-    for (size_t i = 0; i < vals.size(); ++i)
-        if (vals[i].type == kTypeDouble) dpos.push_back(static_cast<int>(i));
-    const auto rankOf = [&](const char* name) -> int {
-        int rank = 0;
-        bool found = false;
-        for (const auto& sa : c->sigArgs) {
-            if (sa.second == kTypeDouble) {
-                if (iequals(sa.first.c_str(), name)) {
-                    found = true;
-                    break;
-                }
-                ++rank;
-            }
-        }
-        return found ? rank : -1;
-    };
-    const int rx = rankOf("x"), ry = rankOf("y"), rz = rankOf("z");
-    int jx = 0, jy = 1, jz = 2;
-    if (rx >= 0 && ry >= 0 && rz >= 0 && static_cast<size_t>(rz) < dpos.size()) {
-        jx = dpos[rx];
-        jy = dpos[ry];
-        jz = dpos[rz];
-    } else if (dpos.size() >= 3) {
-        jx = dpos[0];
-        jy = dpos[1];
-        jz = dpos[2];
-    } else if (vals.size() >= 4 && vals[0].v > 1.0e6 && std::fabs(vals[1].v) < 100.0 &&
-               std::fabs(vals[2].v) < 100.0 && std::fabs(vals[3].v) < 100.0) {
-        jx = 1;  // første arg ligner et timestamp — spring det over
-        jy = 2;
-        jz = 3;
-    }
-    const double x = vals[static_cast<size_t>(jx)].v;
-    const double y = vals[static_cast<size_t>(jy)].v;
-    const double z = vals[static_cast<size_t>(jz)].v;
-    const double mag = std::sqrt(x * x + y * y + z * z);
-    if (!c->scaler.calibrated()) {
-        c->scaler.add(mag);
-        char buf[160];
-        std::snprintf(buf, sizeof buf, "%.6f %.6f %.6f %.6f", nowSec(), x, y, z);
-        c->pending.push_back(buf);
-        if (c->scaler.calibrated()) {
-            const double s = c->scaler.scale();
-            char hdr[200];
-            std::snprintf(hdr, sizeof hdr, "# autokalibrering median|v|=%.4f skala=%.8f (-> g)\n",
-                          c->scaler.lastMedian(), s);
-            ssize_t off = 0;
-            while (off < static_cast<ssize_t>(std::strlen(hdr))) {
-                const ssize_t w = ::write(c->fd, hdr + off, std::strlen(hdr) - off);
-                if (w <= 0) break;
-                off += w;
-            }
-            for (const std::string& p : c->pending) {
-                double t, px, py, pz;
-                if (std::sscanf(p.c_str(), "%lf %lf %lf %lf", &t, &px, &py, &pz) == 4)
-                    writeLine(c->fd, t, px * s, py * s, pz * s);
-            }
-            c->pending.clear();
-        }
-        return 0;
-    }
-    const double s = c->scaler.scale();
-    writeLine(c->fd, nowSec(), x * s, y * s, z * s);
-    ++c->received;
+    double x = 0, y = 0, z = 0;
+    if (!pickXyz(vals, c->sigArgs, x, y, z)) return 0;
+    c->lastSignalT = nowSec();
+    emitSample(*c, x, y, z);
     return 0;
 }
 
@@ -852,9 +864,27 @@ int sensordChildMain(int fd) {
 
     const double t0 = nowSec();
     double lastHb = t0;
+    double lastPoll = 0.0;
     while (!g_stop) {
-        if (!a.read_write_dispatch(conn, 200)) break;
+        a.read_write_dispatch(conn, 20);  // håndter signaler (dataAvailable)
         const double t = nowSec();
+        // Denne sensord leverer data via xyz-property'en — poll den ved 50 Hz,
+        // medmindre dataAvailable-signaler allerede flyder (så stopper vi poll).
+        if (t - ctx.lastSignalT > 0.1 && t - lastPoll >= 0.020) {
+            lastPoll = t;
+            if (DBusMessage* r = callArgs(a, conn, service.c_str(), sensorPath.c_str(),
+                                          "org.freedesktop.DBus.Properties", "Get",
+                                          {{kTypeString, sig.iface.c_str()}, {kTypeString, "xyz"}})) {
+                DBusMessageIter it;
+                if (a.msg_iter_init(r, &it)) {
+                    std::vector<TVal> tv;
+                    extractTyped(a, &it, tv, 0);
+                    double x = 0, y = 0, z = 0;
+                    if (pickXyz(tv, sig.args, x, y, z)) emitSample(ctx, x, y, z);
+                }
+                a.msg_unref(r);
+            }
+        }
         if (t - lastHb >= 2.0) {
             lastHb = t;
             char m[160];
